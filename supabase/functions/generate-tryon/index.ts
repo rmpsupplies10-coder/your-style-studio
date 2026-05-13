@@ -71,12 +71,26 @@ Deno.serve(async (req) => {
     if (insErr || !tryOnRow) throw new Error(insErr?.message || "Insert failed");
 
     try {
-      const prompt = `You are an expert virtual try-on AI. You are given THREE images:
-1. A selfie of the person (use this for their face, hair, skin tone)
-2. A full-body photo of the same person (use this for body shape, proportions, and pose)
-3. A clothing item on a mannequin or flat lay
+      const prompt = `VIRTUAL TRY-ON TASK — IDENTITY AND BODY PRESERVATION IS THE #1 PRIORITY.
 
-Generate a new photorealistic full-body image of the SAME person from photos 1 and 2, in the same general pose as photo 2, but now wearing the clothing item from photo 3. Preserve their face exactly. Realistic fabric draping, lighting, shadows. Studio quality. Do not include the mannequin. Background should be a soft neutral studio backdrop.`;
+You are given THREE reference images of the SAME real person plus a garment:
+  IMAGE 1 — Selfie (face reference)
+  IMAGE 2 — Full-body photo (body + pose reference)
+  IMAGE 3 — Garment (clothing reference, may be on a mannequin or flat lay)
+
+Your job: produce ONE new photorealistic full-body image of this exact person wearing the garment from IMAGE 3.
+
+ABSOLUTE REQUIREMENTS — DO NOT VIOLATE:
+1. FACE: Copy the face from IMAGE 1 with photographic accuracy. Preserve every facial feature exactly: face shape, jawline, cheekbones, nose shape and width, mouth/lip shape, eye shape, eye color, eyebrow shape, ears, facial hair, skin tone, skin texture, freckles, moles, scars, wrinkles, glasses if present. The output face MUST be recognizable as the SAME individual — not a similar-looking person, not an idealized version, not "beautified", not younger, not slimmer-faced. No beauty filter. No smoothing. No reshaping.
+2. BODY: Copy the body from IMAGE 2 exactly. Preserve height, build, weight, body proportions, shoulder width, waist, hips, limb length, posture, and pose. Do NOT slim, tone, lengthen, straighten, or otherwise "improve" the body. If the person is heavier, lighter, shorter, taller, or has any specific body characteristic, KEEP IT. The output body silhouette must match IMAGE 2.
+3. HAIR: Match the hairstyle, length, color, and texture from IMAGE 1 (or IMAGE 2 if visible there).
+4. SKIN TONE: Match exactly across face, neck, hands, and any visible skin. No lightening or darkening.
+
+ONLY CHANGE: The clothing. Replace whatever the person is wearing in IMAGE 2 with the garment from IMAGE 3. Render the garment with realistic fit, fabric drape, wrinkles, and shadows that conform to THIS person's actual body shape (not an idealized model).
+
+OUTPUT: A single full-body photograph, same general framing and pose as IMAGE 2, soft neutral studio backdrop, natural studio lighting consistent with the original photo, sharp focus. Do NOT include the mannequin or flat-lay surface from IMAGE 3. Do NOT add accessories that aren't in the references. Do NOT stylize, illustrate, or apply artistic filters — output must look like a real photograph of this real person.
+
+If you are tempted to "improve" the person's appearance in any way: don't. Fidelity to the references beats aesthetics.`;
 
       const aiResp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
         method: "POST",
