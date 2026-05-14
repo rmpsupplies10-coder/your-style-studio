@@ -12,8 +12,13 @@ async function urlToDataUrl(url: string): Promise<string> {
   if (!r.ok) throw new Error(`Failed to fetch image`);
   const buf = await r.arrayBuffer();
   const ct = r.headers.get("content-type") || "image/jpeg";
-  // deno-lint-ignore no-explicit-any
-  const b64 = btoa(String.fromCharCode(...new Uint8Array(buf as any)));
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]);
+  }
+  const b64 = btoa(bin);
   return `data:${ct};base64,${b64}`;
 }
 
