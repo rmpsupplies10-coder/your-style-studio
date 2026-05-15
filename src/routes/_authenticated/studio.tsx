@@ -19,8 +19,11 @@ function Studio() {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [garments, setGarments] = useState<Garment[]>([]);
   const [tryOns, setTryOns] = useState<TryOn[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
+
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
   const reloadAll = async () => {
