@@ -125,9 +125,9 @@ OUTPUT: A single full-body photograph, same general framing and pose as IMAGE 2,
             messages: [
               { role: "user", content: [
                 { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: selfieData } },
-                { type: "image_url", image_url: { url: bodyData } },
-                ...garmentDatas.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+                { type: "image_url", image_url: { url: selfieUrl } },
+                { type: "image_url", image_url: { url: bodyUrlSigned } },
+                ...garmentUrls.map((url) => ({ type: "image_url" as const, image_url: { url } })),
               ]},
             ],
           }),
