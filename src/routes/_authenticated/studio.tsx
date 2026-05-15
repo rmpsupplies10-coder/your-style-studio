@@ -128,12 +128,13 @@ function Studio() {
     }
   };
 
-  // Poll while any try-on is still processing
+  // Poll only try_ons while any are processing — avoids re-signing photo URLs and image flicker
+  const hasProcessing = tryOns.some((t) => t.status === "processing");
   useEffect(() => {
-    if (!tryOns.some((t) => t.status === "processing")) return;
-    const i = setInterval(() => reloadAll(), 3000);
+    if (!hasProcessing) return;
+    const i = setInterval(() => reloadTryOns(), 3000);
     return () => clearInterval(i);
-  }, [tryOns]);
+  }, [hasProcessing]);
 
   return (
     <div className="min-h-screen">
