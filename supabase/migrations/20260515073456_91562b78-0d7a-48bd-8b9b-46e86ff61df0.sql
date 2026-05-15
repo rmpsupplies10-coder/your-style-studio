@@ -1,0 +1,1 @@
+ALTER TABLE public.try_ons ADD COLUMN IF NOT EXISTS garment_ids uuid[];

@@ -19,8 +19,11 @@ function Studio() {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [garments, setGarments] = useState<Garment[]>([]);
   const [tryOns, setTryOns] = useState<TryOn[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
+
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
   const reloadAll = async () => {
@@ -47,7 +50,7 @@ function Studio() {
 
   const selfie = photos.find((p) => p.kind === "selfie");
   const body = photos.find((p) => p.kind === "body");
-  const ready = !!selfie && !!body && !!selected;
+  const ready = !!selfie && !!body && selected.length > 0;
 
   const handlePhotoUpload = async (kind: "selfie" | "body", file: File) => {
     if (!user) return;
@@ -94,10 +97,11 @@ function Studio() {
     if (!ready) return;
     setGenerating(true);
     try {
-      const { data, error } = await supabase.functions.invoke("generate-tryon", { body: { garmentId: selected } });
+      const { data, error } = await supabase.functions.invoke("generate-tryon", { body: { garmentIds: selected } });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
-      toast.success("Your try-on is ready!");
+      toast.success("Generating your try-on…");
+      setSelected([]);
       reloadAll();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Generation failed");
@@ -105,6 +109,13 @@ function Studio() {
       setGenerating(false);
     }
   };
+
+  // Poll while any try-on is still processing
+  useEffect(() => {
+    if (!tryOns.some((t) => t.status === "processing")) return;
+    const i = setInterval(() => reloadAll(), 3000);
+    return () => clearInterval(i);
+  }, [tryOns]);
 
   return (
     <div className="min-h-screen">
@@ -134,13 +145,13 @@ function Studio() {
               <TabsTrigger value="add">+ Upload garment</TabsTrigger>
             </TabsList>
             <TabsContent value="catalogue" className="mt-6">
-              <GarmentGrid items={garments.filter((g) => g.is_demo)} selected={selected} onSelect={setSelected} />
+              <GarmentGrid items={garments.filter((g) => g.is_demo)} selected={selected} onToggle={toggleSelected} />
             </TabsContent>
             <TabsContent value="mine" className="mt-6">
               {garments.filter((g) => !g.is_demo).length === 0 ? (
                 <p className="text-muted-foreground py-12 text-center">No uploads yet. Use "+ Upload garment".</p>
               ) : (
-                <GarmentGrid items={garments.filter((g) => !g.is_demo)} selected={selected} onSelect={setSelected} />
+                <GarmentGrid items={garments.filter((g) => !g.is_demo)} selected={selected} onToggle={toggleSelected} />
               )}
             </TabsContent>
             <TabsContent value="add" className="mt-6">
@@ -155,10 +166,10 @@ function Studio() {
             <div className="text-sm">
               {!selfie || !body ? (
                 <span className="text-muted-foreground">Add both photos to enable generation.</span>
-              ) : !selected ? (
-                <span className="text-muted-foreground">Select a garment above.</span>
+              ) : selected.length === 0 ? (
+                <span className="text-muted-foreground">Select one or more garments above.</span>
               ) : (
-                <span className="text-foreground">Ready to generate. This takes 10–30 seconds.</span>
+                <span className="text-foreground">{selected.length} item{selected.length > 1 ? "s" : ""} selected. Generation takes ~30–60 seconds.</span>
               )}
             </div>
             <Button size="lg" disabled={!ready || generating} onClick={handleGenerate} className="h-12 px-8">
@@ -214,24 +225,33 @@ function PhotoSlot({ label, icon, photo, url, onPick }: { label: string; icon: R
   );
 }
 
-function GarmentGrid({ items, selected, onSelect }: { items: Garment[]; selected: string | null; onSelect: (id: string) => void }) {
+function GarmentGrid({ items, selected, onToggle }: { items: Garment[]; selected: string[]; onToggle: (id: string) => void }) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-      {items.map((g) => (
-        <button
-          key={g.id}
-          onClick={() => onSelect(g.id)}
-          className={`group text-left rounded-xl overflow-hidden border-2 transition-all ${selected === g.id ? "border-primary shadow-glow" : "border-transparent hover:border-border"}`}
-        >
-          <div className="aspect-[3/4] bg-muted overflow-hidden">
-            <img src={g.image_url} alt={g.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" loading="lazy" />
-          </div>
-          <div className="p-3">
-            <p className="text-xs text-muted-foreground uppercase tracking-wider">{g.category}</p>
-            <p className="text-sm font-medium truncate">{g.name}</p>
-          </div>
-        </button>
-      ))}
+      {items.map((g) => {
+        const idx = selected.indexOf(g.id);
+        const isSelected = idx >= 0;
+        return (
+          <button
+            key={g.id}
+            onClick={() => onToggle(g.id)}
+            className={`group text-left rounded-xl overflow-hidden border-2 transition-all relative ${isSelected ? "border-primary shadow-glow" : "border-transparent hover:border-border"}`}
+          >
+            {isSelected && (
+              <div className="absolute top-2 right-2 z-10 size-6 rounded-full bg-primary text-primary-foreground text-xs font-semibold flex items-center justify-center">
+                {idx + 1}
+              </div>
+            )}
+            <div className="aspect-[3/4] bg-muted overflow-hidden">
+              <img src={g.image_url} alt={g.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" loading="lazy" />
+            </div>
+            <div className="p-3">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{g.category}</p>
+              <p className="text-sm font-medium truncate">{g.name}</p>
+            </div>
+          </button>
+        );
+      })}
     </div>
   );
 }
