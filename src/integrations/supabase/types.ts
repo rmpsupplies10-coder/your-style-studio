@@ -70,6 +70,7 @@ export type Database = {
           created_at: string
           error: string | null
           garment_id: string | null
+          garment_ids: string[] | null
           id: string
           result_url: string | null
           status: string
@@ -79,6 +80,7 @@ export type Database = {
           created_at?: string
           error?: string | null
           garment_id?: string | null
+          garment_ids?: string[] | null
           id?: string
           result_url?: string | null
           status?: string
@@ -88,6 +90,7 @@ export type Database = {
           created_at?: string
           error?: string | null
           garment_id?: string | null
+          garment_ids?: string[] | null
           id?: string
           result_url?: string | null
           status?: string
