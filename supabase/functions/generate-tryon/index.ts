@@ -83,16 +83,15 @@ Deno.serve(async (req) => {
     const work = (async () => {
       try {
         const [selfieSigned, bodySigned] = await Promise.all([
-          admin.storage.from("photos").createSignedUrl(selfie.storage_path, 600),
-          admin.storage.from("photos").createSignedUrl(bodyPhoto.storage_path, 600),
+          admin.storage.from("photos").createSignedUrl(selfie.storage_path, 3600),
+          admin.storage.from("photos").createSignedUrl(bodyPhoto.storage_path, 3600),
         ]);
         if (!selfieSigned.data?.signedUrl || !bodySigned.data?.signedUrl) throw new Error("Could not access photos.");
 
-        const [selfieData, bodyData, ...garmentDatas] = await Promise.all([
-          urlToDataUrl(selfieSigned.data.signedUrl),
-          urlToDataUrl(bodySigned.data.signedUrl),
-          ...orderedGarments.map((g) => urlToDataUrl(g.image_url)),
-        ]);
+        // Pass URLs directly — much smaller payload than inlining base64.
+        const selfieUrl = selfieSigned.data.signedUrl;
+        const bodyUrlSigned = bodySigned.data.signedUrl;
+        const garmentUrls = orderedGarments.map((g) => g.image_url);
 
         const garmentList = orderedGarments
           .map((g, i) => `  IMAGE ${3 + i} — Garment: ${g.name}${g.category ? ` (${g.category})` : ""}`)
@@ -126,9 +125,9 @@ OUTPUT: A single full-body photograph, same general framing and pose as IMAGE 2,
             messages: [
               { role: "user", content: [
                 { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: selfieData } },
-                { type: "image_url", image_url: { url: bodyData } },
-                ...garmentDatas.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+                { type: "image_url", image_url: { url: selfieUrl } },
+                { type: "image_url", image_url: { url: bodyUrlSigned } },
+                ...garmentUrls.map((url) => ({ type: "image_url" as const, image_url: { url } })),
               ]},
             ],
           }),
