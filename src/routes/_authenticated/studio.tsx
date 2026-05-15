@@ -26,24 +26,42 @@ function Studio() {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
-  const reloadAll = async () => {
+  const reloadTryOns = async () => {
     if (!user) return;
-    const [p, g, t] = await Promise.all([
-      supabase.from("user_photos").select("*").eq("user_id", user.id),
-      supabase.from("garments").select("*").or(`is_demo.eq.true,owner_id.eq.${user.id}`).order("created_at", { ascending: false }),
-      supabase.from("try_ons").select("*").eq("user_id", user.id).order("created_at", { ascending: false }).limit(12),
-    ]);
-    setPhotos((p.data ?? []) as Photo[]);
-    setGarments((g.data ?? []) as Garment[]);
-    setTryOns((t.data ?? []) as TryOn[]);
+    const { data } = await supabase
+      .from("try_ons")
+      .select("*")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(12);
+    setTryOns((data ?? []) as TryOn[]);
+  };
 
-    // Get signed URLs for private photos
+  const reloadPhotos = async () => {
+    if (!user) return;
+    const { data } = await supabase.from("user_photos").select("*").eq("user_id", user.id);
+    const list = (data ?? []) as Photo[];
+    setPhotos(list);
     const urls: Record<string, string> = {};
-    for (const ph of (p.data ?? []) as Photo[]) {
-      const { data } = await supabase.storage.from("photos").createSignedUrl(ph.storage_path, 600);
-      if (data?.signedUrl) urls[ph.id] = data.signedUrl;
+    for (const ph of list) {
+      const { data: s } = await supabase.storage.from("photos").createSignedUrl(ph.storage_path, 3600);
+      if (s?.signedUrl) urls[ph.id] = s.signedUrl;
     }
     setPhotoUrls(urls);
+  };
+
+  const reloadGarments = async () => {
+    if (!user) return;
+    const { data } = await supabase
+      .from("garments")
+      .select("*")
+      .or(`is_demo.eq.true,owner_id.eq.${user.id}`)
+      .order("created_at", { ascending: false });
+    setGarments((data ?? []) as Garment[]);
+  };
+
+  const reloadAll = async () => {
+    await Promise.all([reloadPhotos(), reloadGarments(), reloadTryOns()]);
   };
 
   useEffect(() => { reloadAll(); }, [user]);
@@ -110,12 +128,13 @@ function Studio() {
     }
   };
 
-  // Poll while any try-on is still processing
+  // Poll only try_ons while any are processing — avoids re-signing photo URLs and image flicker
+  const hasProcessing = tryOns.some((t) => t.status === "processing");
   useEffect(() => {
-    if (!tryOns.some((t) => t.status === "processing")) return;
-    const i = setInterval(() => reloadAll(), 3000);
+    if (!hasProcessing) return;
+    const i = setInterval(() => reloadTryOns(), 3000);
     return () => clearInterval(i);
-  }, [tryOns]);
+  }, [hasProcessing]);
 
   return (
     <div className="min-h-screen">
