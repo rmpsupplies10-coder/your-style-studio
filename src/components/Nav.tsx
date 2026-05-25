@@ -19,10 +19,13 @@ export function Nav() {
           ATELIER<span className="text-primary">.AI</span>
         </Link>
         <nav className="flex items-center gap-2">
-          {user ? (
+          {user && !user.is_anonymous ? (
             <>
               <Link to="/studio">
                 <Button variant="ghost" size="sm">Studio</Button>
+              </Link>
+              <Link to="/admin">
+                <Button variant="ghost" size="sm">Admin</Button>
               </Link>
               <Button variant="ghost" size="sm" onClick={handleSignOut}>Sign out</Button>
             </>

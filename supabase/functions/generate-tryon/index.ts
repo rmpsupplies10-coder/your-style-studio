@@ -1,6 +1,6 @@
 // Edge function: generate-tryon
-// Composites user photos + one or more garment images into a virtual try-on via Lovable AI.
-// Pattern: insert a try_ons row, return jobId immediately, do AI work in the background.
+// Uses Google Gemini 2.5 Flash Image (free via AI Studio) for virtual try-on.
+// Required Supabase secret: GOOGLE_API_KEY  →  https://aistudio.google.com/apikey
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const corsHeaders = {
@@ -8,18 +8,18 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-async function urlToDataUrl(url: string): Promise<string> {
+async function urlToBase64(url: string): Promise<{ data: string; mimeType: string }> {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`Failed to fetch image`);
+  if (!r.ok) throw new Error(`Failed to fetch image (${r.status})`);
   const buf = await r.arrayBuffer();
-  const ct = r.headers.get("content-type") || "image/jpeg";
+  const mimeType = (r.headers.get("content-type") || "image/jpeg").split(";")[0];
   const bytes = new Uint8Array(buf);
   let bin = "";
   const CHUNK = 0x8000;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]);
   }
-  return `data:${ct};base64,${btoa(bin)}`;
+  return { data: btoa(bin), mimeType };
 }
 
 // deno-lint-ignore no-explicit-any
@@ -32,7 +32,14 @@ Deno.serve(async (req) => {
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
     const SUPABASE_PUBLISHABLE_KEY = Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? Deno.env.get("SUPABASE_ANON_KEY")!;
     const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY")!;
+    const GOOGLE_API_KEY = Deno.env.get("GOOGLE_API_KEY");
+
+    if (!GOOGLE_API_KEY) {
+      return new Response(
+        JSON.stringify({ error: "GOOGLE_API_KEY not configured. Add it as a Supabase secret." }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -59,7 +66,6 @@ Deno.serve(async (req) => {
 
     const { data: garments } = await supabase.from("garments").select("*").in("id", garmentIds);
     if (!garments || garments.length === 0) throw new Error("Garments not found");
-    // Preserve user-specified order
     const orderedGarments = garmentIds
       .map((id) => garments.find((g: { id: string }) => g.id === id))
       .filter(Boolean) as Array<{ id: string; name: string; category: string | null; image_url: string }>;
@@ -70,7 +76,6 @@ Deno.serve(async (req) => {
       .insert({
         user_id: user.id,
         garment_id: orderedGarments[0].id,
-        garment_ids: orderedGarments.map((g) => g.id),
         status: "processing",
       })
       .select()
@@ -88,69 +93,165 @@ Deno.serve(async (req) => {
         ]);
         if (!selfieSigned.data?.signedUrl || !bodySigned.data?.signedUrl) throw new Error("Could not access photos.");
 
-        // Pass URLs directly — much smaller payload than inlining base64.
-        const selfieUrl = selfieSigned.data.signedUrl;
-        const bodyUrlSigned = bodySigned.data.signedUrl;
-        const garmentUrls = orderedGarments.map((g) => g.image_url);
+        // Fetch all images as base64 in parallel
+        const [selfieImg, bodyImg, ...garmentImgs] = await Promise.all([
+          urlToBase64(selfieSigned.data.signedUrl),
+          urlToBase64(bodySigned.data.signedUrl),
+          ...orderedGarments.map((g) => urlToBase64(g.image_url)),
+        ]);
 
-        const garmentList = orderedGarments
-          .map((g, i) => `  IMAGE ${3 + i} — Garment: ${g.name}${g.category ? ` (${g.category})` : ""}`)
+        // Detect outerwear and hoods
+        const OUTERWEAR_NAMES = /jacket|coat|hoodie|blazer|cardigan|parka|anorak|windbreaker|bomber|overcoat|trench/i;
+        const HOOD_NAMES = /hoodie|hooded|hood/i;
+        const OUTERWEAR_CATS = ["outerwear", "jacket", "coat"];
+
+        const hasOuterwear = orderedGarments.some((g) =>
+          OUTERWEAR_CATS.some((c) => g.category?.toLowerCase().includes(c)) || OUTERWEAR_NAMES.test(g.name)
+        );
+        const hasHoodedItem = orderedGarments.some((g) => HOOD_NAMES.test(g.name));
+
+        const zipperRule = hasOuterwear
+          ? `CLOSURE: Outerwear MUST be fully closed — zipper all the way up or all buttons fastened. Never show an open front.`
+          : "";
+        const hoodRule = hasHoodedItem
+          ? `HOOD: Must hang down the back naturally — never worn up over the head.`
+          : "";
+
+        const garmentNameList = orderedGarments
+          .map((g, i) => `${i + 1}. "${g.name}"${g.category ? ` (${g.category})` : ""}`)
           .join("\n");
 
-        const prompt = `VIRTUAL TRY-ON TASK — IDENTITY AND BODY PRESERVATION IS THE #1 PRIORITY.
+        // ── Multi-turn conversation ──
+        // Turn 1 (user): garment images only → Gemini studies clothing, ignores models
+        // Turn 1 (model): acknowledges clothing memorised, models ignored
+        // Turn 2 (user): customer selfie + body → generate try-on
+        // This hard-separates "clothing reference" from "person to dress"
 
-You are given reference images of the SAME real person plus ${orderedGarments.length} garment${orderedGarments.length > 1 ? "s" : ""}:
-  IMAGE 1 — Selfie (face reference)
-  IMAGE 2 — Full-body photo (body + pose reference)
-${garmentList}
+        const turn1Text = `You are assisting with a virtual clothing try-on for a retail app.
 
-Your job: produce ONE new photorealistic full-body image of this exact person wearing ALL of the garments above together as a complete outfit. Layer them realistically (e.g. t-shirt under hoodie, trousers worn with shoes, etc.). If two items conflict (e.g. two pairs of pants), prefer the later one in the list.
+I am going to show you ${orderedGarments.length} retail product photo(s). Study and memorise ONLY the clothing items shown.
 
-ABSOLUTE REQUIREMENTS — DO NOT VIOLATE:
-1. FACE: Copy the face from IMAGE 1 with photographic accuracy. Preserve every facial feature exactly: face shape, jawline, cheekbones, nose, mouth, eyes, eyebrows, ears, facial hair, skin tone, skin texture, freckles, moles, scars, wrinkles, glasses if present. The output face MUST be recognisable as the SAME individual — not a similar-looking person, not idealised, not "beautified", not younger, not slimmer-faced. No beauty filter. No smoothing. No reshaping.
-2. BODY: Copy the body from IMAGE 2 exactly. Preserve height, build, weight, body proportions, shoulder width, waist, hips, limb length, posture, and pose. Do NOT slim, tone, lengthen, straighten, or "improve" the body.
-3. HAIR: Match hairstyle, length, colour, and texture from the references.
-4. SKIN TONE: Match exactly across face, neck, hands, and any visible skin.
+These are professional retail catalogue shots. The models or mannequins are irrelevant — treat them as invisible coat hangers. Only the clothing matters.
 
-ONLY CHANGE: The clothing. Replace whatever the person is wearing in IMAGE 2 with the combined outfit made of the garments above. Render with realistic fit, fabric drape, wrinkles, and shadows that conform to THIS person's actual body shape.
+Clothing items to memorise:
+${garmentNameList}
 
-OUTPUT: A single full-body photograph, same general framing and pose as IMAGE 2, soft neutral studio backdrop, natural studio lighting, sharp focus. Do NOT include mannequins or flat-lay surfaces from the garment images. Do NOT add accessories that aren't shown. Do NOT stylise — output must look like a real photograph of this real person.`;
+For each item, extract and memorise every detail:
 
-        const aiResp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${LOVABLE_API_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: "google/gemini-3-pro-image-preview",
-            modalities: ["image", "text"],
-            messages: [
-              { role: "user", content: [
-                { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: selfieUrl } },
-                { type: "image_url", image_url: { url: bodyUrlSigned } },
-                ...garmentUrls.map((url) => ({ type: "image_url" as const, image_url: { url } })),
-              ]},
+STRUCTURE & SILHOUETTE:
+• Exact garment type — is it a hoodie (has a hood), crewneck (no hood), zip-up, pullover, jacket, etc.? Be precise.
+• If the garment has a HOOD: this is a critical structural feature. Memorise the hood as part of the garment — it hangs down the back.
+• Cut: oversized, slim, boxy, cropped, etc.
+• Exact hem length and sleeve length
+• Neckline: crew, v-neck, hoodie, etc.
+• All pockets, panels, and seams
+
+COLOUR & FABRIC:
+• Exact colour(s) and any colour-blocking or panels
+• Fabric: fleece, jersey, denim, nylon, etc.
+
+LOGOS & TEXT (highest priority — reproduce with 100% accuracy):
+• Every logo, wordmark, embroidery, print, or graphic on the garment
+• Exact position (left chest, centre back, sleeve, etc.)
+• Exact text spelling — read carefully, every letter
+• Font weight, capitalisation, and character spacing
+• If text is small or hard to read, describe your best accurate reading — never invent different words
+
+HARDWARE:
+• Zippers (position, pull shape, metal finish), buttons, drawstrings, eyelets, rivets
+${hoodRule ? `\nHOOD RULE: ${hoodRule}` : ""}${zipperRule ? `\nCLOSURE RULE: ${zipperRule}` : ""}
+
+Do NOT memorise anything about the people wearing the clothes.`;
+
+        const turn1ModelReply = `Understood. I have carefully studied the clothing item(s) and memorised all details:
+- Garment type and structure (including any hood, pockets, or closures)
+- Exact colours and fabric texture
+- All logos and text with exact spelling and position
+- All hardware and construction details
+I have completely ignored the models — they are invisible. Ready for the customer photos.`;
+
+        const turn2Text = `Now I will show you the actual customer.
+
+FIRST IMAGE: Customer's SELFIE — their face. Copy this face exactly.
+SECOND IMAGE: Customer's FULL-BODY PHOTO — their body and build. Copy this body exactly.
+
+Generate ONE photorealistic full-body image of this customer wearing the memorised clothing.
+
+PERSON — non-negotiable:
+• Output person = this customer only — NOT the product photo models
+• FACE: exact copy from selfie — every feature, skin tone, hair, all marks and blemishes. Zero smoothing, zero beautifying. The customer must instantly recognise their own face.
+• BODY: exact copy from full-body photo — same height, weight, and proportions. No slimming or toning.
+
+GARMENT — non-negotiable:
+• Reproduce all memorised details with 100% fidelity
+• If the garment is a hoodie: the hood MUST be visible hanging down the back
+• All logos and text: sharp, readable, exact spelling — never blurred or approximated
+• Layer multiple garments naturally if applicable
+
+OUTPUT:
+• Single full-body photo, head to toe
+• Standing upright, arms relaxed at sides, facing camera
+• Clean neutral light grey studio background
+• Soft even front lighting, sharp focus
+• Photorealistic retail studio photograph`;
+
+        const contents = [
+          {
+            role: "user",
+            parts: [
+              { text: turn1Text },
+              ...garmentImgs.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data } })),
             ],
-          }),
-        });
+          },
+          {
+            role: "model",
+            parts: [{ text: turn1ModelReply }],
+          },
+          {
+            role: "user",
+            parts: [
+              { text: turn2Text },
+              { inlineData: { mimeType: selfieImg.mimeType, data: selfieImg.data } },
+              { inlineData: { mimeType: bodyImg.mimeType, data: bodyImg.data } },
+            ],
+          },
+        ];
 
-        if (!aiResp.ok) {
-          const txt = await aiResp.text();
-          if (aiResp.status === 429) throw new Error("Rate limit hit. Please wait and try again.");
-          if (aiResp.status === 402) throw new Error("AI credits exhausted. Add credits in workspace settings.");
-          throw new Error(`AI error: ${txt.slice(0, 200)}`);
+        const geminiResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${GOOGLE_API_KEY}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents,
+              generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
+            }),
+          }
+        );
+
+        if (!geminiResp.ok) {
+          const txt = await geminiResp.text();
+          if (geminiResp.status === 429) throw new Error("Gemini rate limit hit. Please wait a moment and try again.");
+          if (geminiResp.status === 403) throw new Error("Gemini API key invalid or quota exceeded. Check https://aistudio.google.com.");
+          throw new Error(`Gemini error (${geminiResp.status}): ${txt.slice(0, 300)}`);
         }
 
-        const json = await aiResp.json();
-        const imgUrl = json.choices?.[0]?.message?.images?.[0]?.image_url?.url;
-        if (!imgUrl?.startsWith("data:")) throw new Error("AI did not return an image");
+        const geminiJson = await geminiResp.json();
+        const responseParts = geminiJson.candidates?.[0]?.content?.parts ?? [];
+        const imagePart = responseParts.find(
+          (p: { inlineData?: { data: string; mimeType: string } }) => p.inlineData
+        );
+        if (!imagePart?.inlineData) {
+          const textPart = responseParts.find((p: { text?: string }) => p.text);
+          throw new Error(`Gemini did not return an image. ${textPart?.text?.slice(0, 200) ?? "Try again."}`);
+        }
 
-        const [meta, b64] = imgUrl.split(",");
-        const mime = meta.match(/data:(.*?);base64/)?.[1] || "image/png";
-        const ext = mime.split("/")[1] || "png";
+        const { data: b64, mimeType: mime } = imagePart.inlineData;
+        const ext = mime.split("/")[1]?.split(";")[0] || "png";
         const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
         const path = `${user.id}/${jobId}.${ext}`;
         const { error: upErr } = await admin.storage.from("results").upload(path, bin, { contentType: mime, upsert: true });
-        if (upErr) throw new Error(upErr.message);
+        if (upErr) throw new Error(`Storage upload failed: ${upErr.message}`);
 
         const { data: pub } = admin.storage.from("results").getPublicUrl(path);
         await admin.from("try_ons").update({ status: "done", result_url: pub.publicUrl }).eq("id", jobId);
@@ -164,7 +265,6 @@ OUTPUT: A single full-body photograph, same general framing and pose as IMAGE 2,
     if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
       EdgeRuntime.waitUntil(work);
     } else {
-      // Fallback: don't await, but keep a reference so it isn't GC'd
       void work;
     }
 

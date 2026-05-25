@@ -14,8 +14,54 @@ export type Database = {
   }
   public: {
     Tables: {
+      brands: {
+        Row: {
+          id: string
+          created_at: string
+          slug: string
+          name: string
+          logo_url: string | null
+          primary_color: string
+          accent_color: string
+          tagline: string | null
+          contact_email: string | null
+          website_url: string | null
+          active: boolean
+          api_key: string | null
+        }
+        Insert: {
+          id?: string
+          created_at?: string
+          slug: string
+          name: string
+          logo_url?: string | null
+          primary_color?: string
+          accent_color?: string
+          tagline?: string | null
+          contact_email?: string | null
+          website_url?: string | null
+          active?: boolean
+          api_key?: string | null
+        }
+        Update: {
+          id?: string
+          created_at?: string
+          slug?: string
+          name?: string
+          logo_url?: string | null
+          primary_color?: string
+          accent_color?: string
+          tagline?: string | null
+          contact_email?: string | null
+          website_url?: string | null
+          active?: boolean
+          api_key?: string | null
+        }
+        Relationships: []
+      }
       garments: {
         Row: {
+          brand_id: string | null
           category: string | null
           created_at: string
           id: string
@@ -25,6 +71,7 @@ export type Database = {
           owner_id: string | null
         }
         Insert: {
+          brand_id?: string | null
           category?: string | null
           created_at?: string
           id?: string
@@ -34,6 +81,7 @@ export type Database = {
           owner_id?: string | null
         }
         Update: {
+          brand_id?: string | null
           category?: string | null
           created_at?: string
           id?: string
@@ -41,6 +89,41 @@ export type Database = {
           is_demo?: boolean
           name?: string
           owner_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "garments_brand_id_fkey"
+            columns: ["brand_id"]
+            isOneToOne: false
+            referencedRelation: "brands"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      widget_jobs: {
+        Row: {
+          id: string
+          brand_id: string | null
+          status: string
+          result_url: string | null
+          error: string | null
+          created_at: string
+        }
+        Insert: {
+          id: string
+          brand_id?: string | null
+          status?: string
+          result_url?: string | null
+          error?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          brand_id?: string | null
+          status?: string
+          result_url?: string | null
+          error?: string | null
+          created_at?: string
         }
         Relationships: []
       }
