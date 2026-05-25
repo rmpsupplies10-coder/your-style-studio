@@ -1,6 +1,5 @@
 // Edge function: generate-tryon
-// Uses Google Gemini 2.5 Flash Image (free via AI Studio) for virtual try-on.
-// Required Supabase secret: GOOGLE_API_KEY  →  https://aistudio.google.com/apikey
+// Uses Lovable AI for virtual try-on while locking the uploaded user's identity.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const corsHeaders = {
@@ -8,18 +7,22 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-async function urlToBase64(url: string): Promise<{ data: string; mimeType: string }> {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`Failed to fetch image (${r.status})`);
-  const buf = await r.arrayBuffer();
-  const mimeType = (r.headers.get("content-type") || "image/jpeg").split(";")[0];
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]);
+async function imageUrlToBytes(url: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  if (url.startsWith("data:")) {
+    const match = url.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) throw new Error("AI returned an invalid image format.");
+    return {
+      mimeType: match[1],
+      bytes: Uint8Array.from(atob(match[2]), (c) => c.charCodeAt(0)),
+    };
   }
-  return { data: btoa(bin), mimeType };
+
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not download generated image (${response.status}).`);
+  return {
+    mimeType: (response.headers.get("content-type") || "image/png").split(";")[0],
+    bytes: new Uint8Array(await response.arrayBuffer()),
+  };
 }
 
 // deno-lint-ignore no-explicit-any
@@ -32,11 +35,11 @@ Deno.serve(async (req) => {
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
     const SUPABASE_PUBLISHABLE_KEY = Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? Deno.env.get("SUPABASE_ANON_KEY")!;
     const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const GOOGLE_API_KEY = Deno.env.get("GOOGLE_API_KEY");
+    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
 
-    if (!GOOGLE_API_KEY) {
+    if (!LOVABLE_API_KEY) {
       return new Response(
-        JSON.stringify({ error: "GOOGLE_API_KEY not configured. Add it as a Supabase secret." }),
+        JSON.stringify({ error: "AI generation is not configured yet." }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
