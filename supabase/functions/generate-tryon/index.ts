@@ -96,13 +96,6 @@ Deno.serve(async (req) => {
         ]);
         if (!selfieSigned.data?.signedUrl || !bodySigned.data?.signedUrl) throw new Error("Could not access photos.");
 
-        // Fetch all images as base64 in parallel
-        const [selfieImg, bodyImg, ...garmentImgs] = await Promise.all([
-          urlToBase64(selfieSigned.data.signedUrl),
-          urlToBase64(bodySigned.data.signedUrl),
-          ...orderedGarments.map((g) => urlToBase64(g.image_url)),
-        ]);
-
         // Detect outerwear and hoods
         const OUTERWEAR_NAMES = /jacket|coat|hoodie|blazer|cardigan|parka|anorak|windbreaker|bomber|overcoat|trench/i;
         const HOOD_NAMES = /hoodie|hooded|hood/i;
@@ -124,12 +117,84 @@ Deno.serve(async (req) => {
           .map((g, i) => `${i + 1}. "${g.name}"${g.category ? ` (${g.category})` : ""}`)
           .join("\n");
 
-        // ── Multi-turn conversation ──
-        // Turn 1 (user): garment images only → Gemini studies clothing, ignores models
-        // Turn 1 (model): acknowledges clothing memorised, models ignored
-        // Turn 2 (user): customer selfie + body → generate try-on
-        // This hard-separates "clothing reference" from "person to dress"
+        const identityLockText = `Create a virtual try-on by editing the customer's FULL-BODY PHOTO, not by inventing a new person.
 
+INPUT IMAGES:
+1. Customer selfie: face identity reference. Use it only to verify facial identity.
+2. Customer full-body photo: base image to edit. Preserve this person's head, face, hair, skin tone, pose, body proportions, height, weight, and camera angle.
+${orderedGarments.map((g, i) => `${i + 3}. Garment reference ${i + 1}: "${g.name}"${g.category ? ` (${g.category})` : ""}`).join("\n")}
+
+STRICT IDENTITY LOCK — highest priority:
+• The output face must be the same face as the uploaded customer. Do not replace, redraw, beautify, age, slim, smooth, stylise, or reinterpret the face.
+• Preserve the customer's facial geometry: eyes, nose, mouth, jawline, cheeks, forehead, ears, hairline, hairstyle, facial hair, skin tone, marks, blemishes, and expression.
+• Preserve the customer's head size, neck, shoulders, body shape, limb proportions, height, weight, posture, and stance from the full-body photo.
+• Do not copy any face, body, pose, or skin tone from the garment reference images. Product models and mannequins are invisible hangers.
+• Only edit the clothing area needed to dress the existing customer. Keep the customer's uncovered face/head unchanged.
+
+GARMENTS TO APPLY:
+${garmentNameList}
+
+Clothing fidelity rules:
+• Reproduce garment type, cut, fabric, colour, seams, pockets, panels, hardware, logos, text, prints, and graphics accurately.
+• Fit the clothing naturally to the customer's existing body without changing their body structure.
+• Layer multiple garments naturally in the order listed.
+${hoodRule ? `• ${hoodRule}` : ""}
+${zipperRule ? `• ${zipperRule}` : ""}
+
+Output requirements:
+• Return one photorealistic full-body try-on image.
+• Keep the original person's identity recognisable immediately.
+• Neutral, realistic lighting and clean background are fine, but identity preservation beats studio polish.`;
+
+        const contents = [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: identityLockText },
+              { type: "image_url", image_url: { url: selfieSigned.data.signedUrl } },
+              { type: "image_url", image_url: { url: bodySigned.data.signedUrl } },
+              ...orderedGarments.map((g) => ({ type: "image_url", image_url: { url: g.image_url } })),
+            ],
+          },
+        ];
+
+        const aiResp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${LOVABLE_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "google/gemini-3.1-flash-image-preview",
+            messages: contents,
+            modalities: ["image", "text"],
+          }),
+        });
+
+        if (!aiResp.ok) {
+          const txt = await aiResp.text();
+          if (aiResp.status === 429) throw new Error("AI generation is busy. Please wait a moment and try again.");
+          if (aiResp.status === 402) throw new Error("AI credits are exhausted. Please add credits in Settings > Workspace > Usage.");
+          throw new Error(`AI generation failed (${aiResp.status}): ${txt.slice(0, 300)}`);
+        }
+
+        const aiJson = await aiResp.json();
+        const generatedUrl = aiJson.choices?.[0]?.message?.images?.[0]?.image_url?.url;
+        if (!generatedUrl) {
+          const text = aiJson.choices?.[0]?.message?.content;
+          throw new Error(`AI did not return an image. ${typeof text === "string" ? text.slice(0, 200) : "Try again."}`);
+        }
+
+        const { bytes: bin, mimeType: mime } = await imageUrlToBytes(generatedUrl);
+        const ext = mime.split("/")[1]?.split(";")[0] || "png";
+        const path = `${user.id}/${jobId}.${ext}`;
+        const { error: upErr } = await admin.storage.from("results").upload(path, bin, { contentType: mime, upsert: true });
+        if (upErr) throw new Error(`Storage upload failed: ${upErr.message}`);
+
+        const { data: pub } = admin.storage.from("results").getPublicUrl(path);
+        await admin.from("try_ons").update({ status: "done", result_url: pub.publicUrl }).eq("id", jobId);
+
+        /* Legacy Gemini prompt retained below only as reference for future cleanup.
         const turn1Text = `You are assisting with a virtual clothing try-on for a retail app.
 
 I am going to show you ${orderedGarments.length} retail product photo(s). Study and memorise ONLY the clothing items shown.
