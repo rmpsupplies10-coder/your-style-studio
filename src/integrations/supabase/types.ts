@@ -14,8 +14,51 @@ export type Database = {
   }
   public: {
     Tables: {
+      brands: {
+        Row: {
+          accent_color: string
+          active: boolean
+          contact_email: string | null
+          created_at: string
+          id: string
+          logo_url: string | null
+          name: string
+          primary_color: string
+          slug: string
+          tagline: string | null
+          website_url: string | null
+        }
+        Insert: {
+          accent_color?: string
+          active?: boolean
+          contact_email?: string | null
+          created_at?: string
+          id?: string
+          logo_url?: string | null
+          name: string
+          primary_color?: string
+          slug: string
+          tagline?: string | null
+          website_url?: string | null
+        }
+        Update: {
+          accent_color?: string
+          active?: boolean
+          contact_email?: string | null
+          created_at?: string
+          id?: string
+          logo_url?: string | null
+          name?: string
+          primary_color?: string
+          slug?: string
+          tagline?: string | null
+          website_url?: string | null
+        }
+        Relationships: []
+      }
       garments: {
         Row: {
+          brand_id: string | null
           category: string | null
           created_at: string
           id: string
@@ -25,6 +68,7 @@ export type Database = {
           owner_id: string | null
         }
         Insert: {
+          brand_id?: string | null
           category?: string | null
           created_at?: string
           id?: string
@@ -34,6 +78,7 @@ export type Database = {
           owner_id?: string | null
         }
         Update: {
+          brand_id?: string | null
           category?: string | null
           created_at?: string
           id?: string
@@ -42,7 +87,15 @@ export type Database = {
           name?: string
           owner_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "garments_brand_id_fkey"
+            columns: ["brand_id"]
+            isOneToOne: false
+            referencedRelation: "brands"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       profiles: {
         Row: {
