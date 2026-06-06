@@ -168,28 +168,48 @@ I have completely disregarded the models — they are invisible. Ready for the c
 
         const turn2Text = `Now I will show you the actual customer.
 
-FIRST IMAGE: Customer's SELFIE — their face. Copy this face exactly into the output.
-SECOND IMAGE: Customer's FULL-BODY PHOTO — their body and build. Copy this body exactly into the output.
+FIRST IMAGE: Customer's SELFIE — their face reference.
+SECOND IMAGE: Customer's FULL-BODY PHOTO — this is the BASE IMAGE you will edit.
 
-Generate ONE photorealistic full-body image of this customer wearing the memorised clothing.
+Your task is NOT to generate a new person. Your task is to take the SECOND IMAGE (the customer's full-body photo) and EDIT IT so the clothing on their body is swapped for the memorised garment(s). Everything else in the second image must remain pixel-identical or as close to identical as possible.
 
-PERSON RULES (non-negotiable):
-• Output person = this customer ONLY — not the product photo models
-• FACE: exact copy from selfie — every feature, skin tone, hair, marks, blemishes. Zero smoothing, zero beautifying, zero altering. If the customer sees the output, they must immediately recognise their own face without any doubt.
-• BODY: exact copy from full-body photo — same height, weight, build, proportions. No slimming, toning, or idealising.
+ABSOLUTE IDENTITY LOCK — this is the single most important rule and overrides every other consideration:
+
+FACE — must be IDENTICAL to the customer's selfie and full-body photo:
+• Same exact face shape, jawline, cheekbones, chin, forehead
+• Same exact eyes: shape, size, colour, spacing, eyelids, eyebrows
+• Same exact nose: shape, width, length, bridge, nostrils, tip
+• Same exact mouth and lips: shape, fullness, width, resting expression
+• Same exact ears, hairline, hair colour, hair style, hair length, hair texture
+• Same exact skin tone, skin texture, freckles, moles, scars, blemishes, wrinkles, pores
+• Same exact facial hair (if any) — beard, stubble, moustache — identical density, shape, length
+• Same exact age — do NOT make them look younger or older
+• Zero beautification: no smoothing, no airbrushing, no symmetry correction, no teeth whitening, no eye enlargement, no jaw slimming, no nose narrowing, no skin clearing, no make-up added or removed
+• Same exact facial expression as the full-body photo
+
+BODY — must be IDENTICAL to the customer's full-body photo:
+• Same exact height and proportions
+• Same exact weight and body fat distribution — do NOT slim, tone, or muscle them up; do NOT add weight
+• Same exact body shape and silhouette — shoulders, chest, waist, hips, stomach, thighs, calves, arms, hands, feet
+• Same exact posture, stance, and pose as the full-body photo
+• Same exact skin tone across all visible skin (neck, hands, ankles, etc.)
+• Same exact tattoos, scars, birthmarks anywhere on the body
+• Do NOT change limb length, neck length, or head-to-body ratio
+
+ONLY CHANGE: the clothing covering the body is replaced by the memorised garment(s). Anything outside the clothing area (face, hair, hands, exposed skin, background, lighting, camera angle, framing, pose) must remain as in the original full-body photo.
+
+If you cannot preserve the customer's exact face and body, return no image rather than returning an altered person.
 
 GARMENT RULES:
 • Reproduce every memorised detail with 100% accuracy
 • Logos and text: exact spelling, sharp and readable — especially the "${brand.name}" brand mark
 • If the garment has a hood: it MUST be visible hanging down the back of the garment
-• Garment must fit naturally on this customer's real body shape
+• Garment must drape naturally on the customer's real body shape — the garment conforms to the body, the body does NOT conform to the garment
 
 OUTPUT:
-• Single full-body photo, head to toe
-• Standing upright, arms relaxed at sides, facing camera directly
-• Clean neutral light grey studio background
-• Soft even front lighting, sharp focus throughout
-• Photorealistic retail studio photograph`;
+• Single full-body photo at the same framing, crop, angle, and background as the customer's full-body photo
+• Same lighting as the original full-body photo
+• Photorealistic — looks like the same photo, just with different clothes`;
 
         const contents = [
           {
