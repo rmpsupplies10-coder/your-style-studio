@@ -51,6 +51,8 @@ REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
 GRANT INSERT, UPDATE, DELETE ON public.brands TO authenticated;
+-- The original setup let every signed-in user edit every brand.
+DROP POLICY IF EXISTS "brands_auth_write" ON public.brands;
 DROP POLICY IF EXISTS "brands_admin_write" ON public.brands;
 CREATE POLICY "brands_admin_write" ON public.brands FOR ALL TO authenticated
   USING (public.is_admin()) WITH CHECK (public.is_admin());

@@ -28,10 +28,10 @@
 
   const SCRIPT = document.currentScript || document.querySelector('script[data-brand-key]');
   const API_KEY = SCRIPT?.getAttribute('data-brand-key') || '';
-  const PROJECT_URL = 'https://oslsmwqpznpugsayylfv.supabase.co';
+  const PROJECT_URL = 'https://falduaupewdujamxwqvy.supabase.co';
   const API_BASE = SCRIPT?.getAttribute('data-api-url') || `${PROJECT_URL}/functions/v1`;
   const JOB_URL = `${PROJECT_URL}/rest/v1/rpc/get_widget_job`;
-  const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9zbHNtd3Fwem5wdWdzYXl5bGZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1Nzc0MzQsImV4cCI6MjA5NDE1MzQzNH0.929L2qwM9JtXVJIdKVvw_K39fU2R9QnkXj2aN1ezDYM'; // public by design
+  const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1NzIxODcsImV4cCI6MjA5NDE0ODE4N30.L3vJV3A1Nhc0B-AXjdFBBE94eO320vLg4OFBB6T6EiI'; // public by design
 
   const POLL_MS = 3000;
   const TIMEOUT_MS = 3 * 60 * 1000;
