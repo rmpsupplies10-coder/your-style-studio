@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fakePrice } from "@/lib/demo-price";
 import { toast } from "sonner";
 import {
   Loader2, Upload, X, Plus, Minus, Camera, User,
@@ -18,12 +19,6 @@ type Garment = { id: string; name: string; category: string | null; image_url: s
 type JobResult = { status: "processing" | "done" | "error"; result_url: string | null; error: string | null };
 type SlotGroup = "top" | "outerwear" | "bottom" | "other";
 type MobileTab = "shop" | "photos" | "fit";
-
-function fakePrice(name: string): number {
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return 59 + (h % 12) * 10;
-}
 
 function slotGroup(g: Garment): SlotGroup {
   const t = (g.category?.toLowerCase() ?? "") + " " + g.name.toLowerCase();
@@ -245,6 +240,14 @@ function DemoPage() {
                   <p className="text-[10px] uppercase tracking-[0.15em] text-neutral-400 mb-0.5">{g.category}</p>
                   <p className="text-xs font-medium tracking-wide leading-snug mb-1 uppercase">{g.name}</p>
                   <p className="text-sm text-neutral-700">${fakePrice(g.name)}.00</p>
+                  <Link
+                    to="/demo/$brand/$garment"
+                    params={{ brand: brandSlug, garment: g.id }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-block py-1.5 text-xs underline underline-offset-2 text-neutral-600"
+                  >
+                    View product
+                  </Link>
                 </div>
               </div>
             );

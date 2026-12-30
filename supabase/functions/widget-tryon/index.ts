@@ -74,13 +74,13 @@ Deno.serve(async (req) => {
       garmentImageUrl,
       garmentName,
       garmentCategory,
-      selfie,   // { data: base64, mimeType }
-      bodyPhoto, // { data: base64, mimeType }
+      bodyPhoto, // { data: base64, mimeType } — the photo being edited
+      selfie,    // optional extra face reference (sent by widget v1)
     } = body;
 
     if (!garmentImageUrl) throw new Error("Missing garmentImageUrl");
-    if (!selfie?.data || !selfie?.mimeType) throw new Error("Missing selfie image");
-    if (!bodyPhoto?.data || !bodyPhoto?.mimeType) throw new Error("Missing body photo");
+    if (!bodyPhoto?.data || !bodyPhoto?.mimeType) throw new Error("Missing photo");
+    const hasSelfie = Boolean(selfie?.data && selfie?.mimeType);
 
     // Respond immediately with a job ID, process in background
     const jobId = crypto.randomUUID();
@@ -100,69 +100,40 @@ Deno.serve(async (req) => {
           ? `HOOD: The hood must hang down the back — NOT worn over the head. It drapes flat against the back naturally.`
           : "";
         const zipperRule = isOuterwear
-          ? `ZIPPER / BUTTONS: Show the outerwear FULLY CLOSED — zipper zipped all the way to the top, or all buttons fastened. Never show an open front.`
+          ? `CLOSURE: If the garment has a front zip or buttons, show it fully closed. If it is a pullover, do not add a zip or buttons.`
           : "";
 
-        const prompt = `You are a photorealistic virtual try-on engine for a retail shopping app. A customer wants to see themselves wearing a specific garment before buying.
+        const prompt = `You are a photorealistic virtual try-on engine for a retail shopping app.
 
-INPUT IMAGES:
-  IMAGE 1 — Customer selfie (face reference — copy exactly)
-  IMAGE 2 — Customer full-body photo (body & pose reference — copy exactly)
-  IMAGE 3 — Garment: ${garmentName ?? "clothing item"}${garmentCategory ? ` [${garmentCategory}]` : ""}
+TASK: EDIT the CUSTOMER PHOTO so the customer is wearing the GARMENT${garmentName ? ` ("${garmentName}"${garmentCategory ? `, ${garmentCategory}` : ""})` : ""}. This is a localised clothing edit, not a new photo.
 
-TASK: Produce ONE photorealistic full-body image of this person wearing the garment. The ONLY change from IMAGE 2 is the clothing.
+KEEP IDENTICAL TO THE CUSTOMER PHOTO:
+- Face, hair, skin tone, age and expression. No smoothing, slimming or beautifying.
+- Body shape, weight and proportions.
+- Pose, hands, framing, crop, camera angle, background and lighting. If the photo is cropped at the waist, keep that crop; do not invent legs.
+- Any clothing the garment does not replace.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-CRITICAL — HOW TO READ THE GARMENT IMAGE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-The garment image (IMAGE 3) may show the clothing as a flat-lay, on a mannequin, or worn by a model.
-REGARDLESS of format:
-  ✅ Extract ONLY the clothing — colour, cut, fabric, logos, hardware, all details
-  ✅ Apply that clothing onto the customer from IMAGE 1 + IMAGE 2
-  ✗ COMPLETELY IGNORE any model or person shown in the garment image — their face, body, skin tone, and pose must NOT influence the output in any way
-  ✗ DO NOT blend the garment model's appearance with the customer's
-Mentally strip the garment off whoever is wearing it in IMAGE 3, then dress the customer from IMAGE 1 + IMAGE 2 in it.
+GARMENT:
+- Take ONLY the clothing from the garment image. It may be a flat-lay, on a mannequin or on a model. Ignore that model completely: none of their face, body, skin or pose may appear.
+- Reproduce exact colour, fabric, cut, length, logos, lettering, hardware and stitching. Do not add branding that is not there.
+- Replace whatever the customer wears on that part of the body, with natural drape and shadows that match the photo's light.
+${hoodRule}
+${zipperRule}
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-RULE 1 ▸ FACE — COPY-PASTE, DO NOT REGENERATE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Transfer the face from IMAGE 1 as a locked composite — not a re-draw. Zero tolerance for any change:
-  ✗ No smoothing, airbrushing, or blemish removal
-  ✗ No slimming, reshaping, or "beautifying" any feature
-  ✗ No substituting with a model face or similar-looking person
-The customer must instantly recognise "that is my exact face."
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-RULE 2 ▸ BODY — COPY EXACTLY
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  ✗ Do not slim, tone, lengthen, or alter proportions in any way
-  ✗ Preserve exact height, weight, posture, and body shape from IMAGE 2
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-RULE 3 ▸ GARMENT — EXACT VISUAL COPY
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Reproduce IMAGE 3 garment with 100% fidelity:
-  • Exact colour, fabric texture, and cut
-  • Every logo, wordmark, and graphic — correct spelling, font, size, position, sharp and readable
-  • All hardware: zippers, buttons, rivets — exact metal finish and shape
-  • All stitching, seams, and construction details
-  • Exact hem and sleeve length
-${hoodRule ? `\n${hoodRule}` : ""}${zipperRule ? `\n${zipperRule}` : ""}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-OUTPUT
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  • Single full-body photo, head to toe
-  • Person standing upright, arms relaxed at sides, facing camera directly
-  • Clean neutral studio background (light grey)
-  • Soft even studio lighting, sharp focus throughout
-  • Photorealistic — looks like a real retail studio photograph`;
+OUTPUT: one photorealistic image with the same framing and aspect ratio as the customer photo.`;
 
         const parts = [
           { text: prompt },
-          { inlineData: { mimeType: selfie.mimeType, data: selfie.data } },
-          { inlineData: { mimeType: bodyPhoto.mimeType, data: bodyPhoto.data } },
+          { text: "GARMENT (clothing reference only):" },
           { inlineData: { mimeType: garmentImg.mimeType, data: garmentImg.data } },
+          ...(hasSelfie
+            ? [
+                { text: "CUSTOMER FACE (extra identity reference only):" },
+                { inlineData: { mimeType: selfie.mimeType, data: selfie.data } },
+              ]
+            : []),
+          { text: "CUSTOMER PHOTO (edit this image):" },
+          { inlineData: { mimeType: bodyPhoto.mimeType, data: bodyPhoto.data } },
         ];
 
         const geminiResp = await fetch(

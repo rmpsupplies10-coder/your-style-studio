@@ -8,6 +8,18 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2, ExternalLink, ChevronDown, ChevronRight, Code, Copy, Key } from "lucide-react";
 
+const TRYON_BUTTON_SNIPPET = `<button
+  type="button"
+  data-atelier-tryon
+  data-image="PRODUCT_IMAGE_URL"
+  data-name="Product Name"
+  data-category="Tops"
+  data-price="$99.95"
+  data-variants='[{"id":123,"size":"M","available":true}]'
+>
+  Try It On
+</button>`;
+
 export const Route = createFileRoute("/_authenticated/admin")({ component: AdminPage });
 
 type Brand = {
@@ -250,9 +262,9 @@ function AdminPage() {
                         {/* Step 2: Button */}
                         <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">Step 2 — Add to each product page</p>
                         <div className="relative mb-4">
-                          <pre className="bg-muted rounded-lg p-4 text-xs overflow-x-auto text-foreground leading-relaxed">{`<button\n  data-atelier-tryon\n  data-image="PRODUCT_IMAGE_URL"\n  data-name="Product Name"\n  data-category="Tops"\n>\n  👕 Try it on yourself\n</button>`}</pre>
+                          <pre className="bg-muted rounded-lg p-4 text-xs overflow-x-auto text-foreground leading-relaxed">{TRYON_BUTTON_SNIPPET}</pre>
                           <button
-                            onClick={() => { navigator.clipboard.writeText(`<button\n  data-atelier-tryon\n  data-image="PRODUCT_IMAGE_URL"\n  data-name="Product Name"\n  data-category="Tops"\n>\n  👕 Try it on yourself\n</button>`); toast.success("Button code copied!"); }}
+                            onClick={() => { navigator.clipboard.writeText(TRYON_BUTTON_SNIPPET); toast.success("Button code copied!"); }}
                             className="absolute top-2 right-2 p-1.5 rounded bg-background border border-border hover:bg-muted transition"
                           ><Copy className="size-3.5" /></button>
                         </div>

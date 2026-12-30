@@ -15,6 +15,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as DemoBrandRouteImport } from './routes/demo.$brand'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as DemoBrandGarmentRouteImport } from './routes/demo.$brand_.$garment'
 
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
@@ -45,6 +46,11 @@ const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const DemoBrandGarmentRoute = DemoBrandGarmentRouteImport.update({
+  id: '/demo/$brand_/$garment',
+  path: '/demo/$brand/$garment',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -52,6 +58,7 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AuthenticatedAdminRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/demo/$brand': typeof DemoBrandRoute
+  '/demo/$brand/$garment': typeof DemoBrandGarmentRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -59,6 +66,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AuthenticatedAdminRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/demo/$brand': typeof DemoBrandRoute
+  '/demo/$brand/$garment': typeof DemoBrandGarmentRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -68,12 +76,25 @@ export interface FileRoutesById {
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/demo/$brand': typeof DemoBrandRoute
+  '/demo/$brand_/$garment': typeof DemoBrandGarmentRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/auth' | '/admin' | '/studio' | '/demo/$brand'
+  fullPaths:
+    | '/'
+    | '/auth'
+    | '/admin'
+    | '/studio'
+    | '/demo/$brand'
+    | '/demo/$brand/$garment'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/auth' | '/admin' | '/studio' | '/demo/$brand'
+  to:
+    | '/'
+    | '/auth'
+    | '/admin'
+    | '/studio'
+    | '/demo/$brand'
+    | '/demo/$brand/$garment'
   id:
     | '__root__'
     | '/'
@@ -82,6 +103,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin'
     | '/_authenticated/studio'
     | '/demo/$brand'
+    | '/demo/$brand_/$garment'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -89,6 +111,7 @@ export interface RootRouteChildren {
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   AuthRoute: typeof AuthRoute
   DemoBrandRoute: typeof DemoBrandRoute
+  DemoBrandGarmentRoute: typeof DemoBrandGarmentRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -135,6 +158,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/demo/$brand_/$garment': {
+      id: '/demo/$brand_/$garment'
+      path: '/demo/$brand/$garment'
+      fullPath: '/demo/$brand/$garment'
+      preLoaderRoute: typeof DemoBrandGarmentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -157,7 +187,18 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   AuthRoute: AuthRoute,
   DemoBrandRoute: DemoBrandRoute,
+  DemoBrandGarmentRoute: DemoBrandGarmentRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
+  }
+}

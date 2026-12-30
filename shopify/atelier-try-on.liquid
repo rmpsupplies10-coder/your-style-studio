@@ -1,0 +1,31 @@
+{%- comment -%}
+  Atelier.AI "Try It On" button.
+
+  1. Save this file as snippets/atelier-try-on.liquid in the Shopify theme.
+  2. Set the two placeholders below: your widget host and the brand key from the admin page.
+  3. In the product section, near the Add to cart button: {% render 'atelier-try-on', product: product %}
+
+  Optional: a product metafield custom.size_chart (type JSON) with body chest ranges in cm,
+  e.g. {"S":[88,95],"M":[95,102]}. Without it the widget uses a generic chart.
+
+  The widget offers Add to cart only when each size maps to one variant, so products that
+  combine size with colour show the preview but leave the cart to the product page.
+{%- endcomment -%}
+{%- if product.featured_image -%}
+  <button
+    type="button"
+    class="button button--secondary"
+    data-atelier-tryon
+    data-image="https:{{ product.featured_image | image_url: width: 1200 }}"
+    data-name="{{ product.title | escape }}"
+    data-category="{{ product.type | escape }}"
+    data-price="{{ product.selected_or_first_available_variant.price | money | strip_html | escape }}"
+    data-variants="{{ product.variants | json | escape }}"
+    {% if product.metafields.custom.size_chart %}
+      data-size-chart="{{ product.metafields.custom.size_chart.value | json | escape }}"
+    {% endif %}
+  >
+    Try It On
+  </button>
+  <script src="https://YOUR-WIDGET-HOST/widget.js" data-brand-key="YOUR-BRAND-KEY" defer></script>
+{%- endif -%}

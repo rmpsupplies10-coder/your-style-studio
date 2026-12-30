@@ -1,10 +1,30 @@
-/* Atelier.AI Virtual Try-On Widget v1.0
-   Embed: <script src="https://yourdomain.com/widget.js" data-brand-key="atl_xxx" defer></script>
-   Trigger: <button data-atelier-tryon data-image="https://..." data-name="Product Name">Try it on</button>
-   Or programmatically: AtelierAI.open({ imageUrl, name, category })
+/* Atelier.AI Virtual Try-On Widget v2.0
+
+   Embed:
+     <script src="https://yourdomain.com/widget.js" data-brand-key="atl_xxx" defer></script>
+
+   Product page button:
+     <button data-atelier-tryon
+             data-image="https://..."            required, publicly reachable
+             data-name="Product name"
+             data-category="Hoodies"
+             data-price="$99.95"
+             data-variants='[{"id":1,"size":"M","available":true}]'
+             data-size-chart='{"M":[95,102]}'>   optional, body chest range in cm
+       Try It On
+     </button>
+
+   data-variants also accepts Shopify's `product.variants | json`. See shopify/atelier-try-on.liquid.
+
+   "Add to cart" first fires a cancelable `atelier:add-to-cart` event on document with
+   { variantId, size, name }. Call preventDefault() to handle it yourself; otherwise the
+   widget posts to Shopify's /cart/add.js.
+
+   Programmatic: AtelierAI.open({ imageUrl, name, category, price, variants, sizeChart })
 */
 (function () {
   'use strict';
+  if (window.AtelierAI) return;
 
   const SCRIPT = document.currentScript || document.querySelector('script[data-brand-key]');
   const API_KEY = SCRIPT?.getAttribute('data-brand-key') || '';
@@ -12,465 +32,548 @@
   const POLL_URL = 'https://falduaupewdujamxwqvy.supabase.co/rest/v1/widget_jobs';
   const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1NzIxODcsImV4cCI6MjA5NDE0ODE4N30.L3vJV3A1Nhc0B-AXjdFBBE94eO320vLg4OFBB6T6EiI';
 
-  // ── State ────────────────────────────────────────────────────────────
-  let state = {
-    step: 1, // 1=photos, 2=generating, 3=result
-    selfie: null,   // { data: base64, mimeType }
-    body: null,     // { data: base64, mimeType }
-    selfieUrl: null,
-    bodyUrl: null,
-    garment: null,  // { imageUrl, name, category }
-    resultUrl: null,
-    error: null,
-    jobId: null,
-  };
+  const POLL_MS = 3000;
+  const TIMEOUT_MS = 3 * 60 * 1000;
+  const STORE_KEY = 'atelier-tryon-v2';
+
+  // ── Session: one upload covers every product until the tab closes ────
+  const session = { photo: null, fit: null, results: {} };
+  try {
+    Object.assign(session, JSON.parse(sessionStorage.getItem(STORE_KEY) || '{}'));
+  } catch (_) { /* storage blocked or corrupt: start fresh */ }
+
+  function saveSession() {
+    try {
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(session));
+    } catch (_) { /* storage blocked or full: photo lasts for this page only */ }
+  }
 
   // ── Helpers ──────────────────────────────────────────────────────────
-  async function fileToResizedBase64(file, maxPx = 1200) {
+  const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
+
+  function parseJson(text) {
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (_) {
+      console.warn('[Atelier] Ignoring invalid JSON in a data attribute:', text);
+      return null;
+    }
+  }
+
+  function fileToJpegDataUrl(file, maxPx = 1200) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       const url = URL.createObjectURL(file);
       img.onload = () => {
-        let { width: w, height: h } = img;
-        if (w > maxPx || h > maxPx) {
-          if (w > h) { h = Math.round(h * maxPx / w); w = maxPx; }
-          else { w = Math.round(w * maxPx / h); h = maxPx; }
-        }
+        const scale = Math.min(1, maxPx / Math.max(img.width, img.height));
         const canvas = document.createElement('canvas');
-        canvas.width = w; canvas.height = h;
-        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; // JPEG has no alpha
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         URL.revokeObjectURL(url);
-        const mimeType = file.type || 'image/jpeg';
-        const data = canvas.toDataURL(mimeType).split(',')[1];
-        resolve({ data, mimeType });
+        resolve(canvas.toDataURL('image/jpeg', 0.88));
       };
-      img.onerror = reject;
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("We couldn't open that file. Use a JPG or PNG photo."));
+      };
       img.src = url;
     });
   }
 
-  function createObjectURL(file) {
-    return URL.createObjectURL(file);
+  // ── Sizing ───────────────────────────────────────────────────────────
+  // Body chest ranges in cm. Generic; merchants should pass their own data-size-chart.
+  const DEFAULT_CHART = {
+    XS: [81, 88], S: [88, 95], M: [95, 102], L: [102, 109],
+    XL: [109, 117], '2XL': [117, 125], '3XL': [125, 133],
+  };
+  const SIZE_ALIASES = {
+    XSMALL: 'XS', EXTRASMALL: 'XS', SMALL: 'S', MEDIUM: 'M', LARGE: 'L',
+    XLARGE: 'XL', EXTRALARGE: 'XL', XXL: '2XL', XXXL: '3XL',
+  };
+  const TOPS = /hood|jumper|sweat|crew|fleece|tee\b|tees\b|shirt|polo|blouse|knit|cardigan|jacket|coat|blazer|parka|anorak|windbreaker|bomber|trench|vest|tank|jersey|singlet|\btops?\b|outerwear/i;
+  const NOT_TOPS = /pants?\b|jeans?\b|shorts\b|trousers?\b|skirts?\b|trackies|joggers?\b|shoes?\b|sneakers?\b|socks?\b|\bcaps?\b|\bhats?\b|beanie|\bbags?\b/i;
+
+  function normSize(size) {
+    const key = String(size ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return SIZE_ALIASES[key] || key;
   }
+
+  function normVariants(raw) {
+    if (!Array.isArray(raw)) return [];
+    const optionKey = ['option1', 'option2', 'option3'].find((k) =>
+      raw.some((v) => DEFAULT_CHART[normSize(v[k])])
+    ) || 'option1';
+    const variants = raw
+      .map((v) => ({ id: v.id, size: v.size ?? v[optionKey], available: v.available !== false }))
+      .filter((v) => v.id != null && v.size);
+    // Two variants with one size means another option (e.g. colour) is in play. We can't tell
+    // which one the shopper wants, so leave the cart to the product page.
+    const unique = new Set(variants.map((v) => normSize(v.size)));
+    return unique.size === variants.length ? variants : [];
+  }
+
+  function canSize(item) {
+    const text = `${item.name} ${item.category}`;
+    return TOPS.test(text) && !NOT_TOPS.test(text);
+  }
+
+  // Rough linear estimate from adult height and weight. A measured chest always wins.
+  function estimateChest({ height, weight, chest }) {
+    return chest || 102 + 0.58 * (weight - 84) - 0.15 * (height - 178);
+  }
+
+  function recommendSize(item, fit) {
+    if (!fit || !canSize(item)) return null;
+    const chart = {};
+    Object.entries(item.sizeChart || DEFAULT_CHART).forEach(([k, range]) => { chart[normSize(k)] = range; });
+
+    // Only consider sizes this product comes in, smallest first.
+    const sold = item.variants.length ? item.variants.map((v) => normSize(v.size)) : Object.keys(chart);
+    const sizes = sold.filter((s) => Array.isArray(chart[s])).sort((a, b) => chart[a][0] - chart[b][0]);
+    if (!sizes.length) return null;
+
+    const chest = estimateChest(fit);
+    if (chest < chart[sizes[0]][0] - 4 || chest > chart[sizes[sizes.length - 1]][1] + 4) {
+      return { size: null };
+    }
+    let i = sizes.findIndex((s) => chest < chart[s][1]);
+    if (i === -1) i = sizes.length - 1;
+    if (fit.style === 'relaxed') i = Math.min(i + 1, sizes.length - 1);
+    return { size: sizes[i] };
+  }
+
+  // ── State ────────────────────────────────────────────────────────────
+  const state = {
+    item: null,
+    view: 'photo',      // photo | generating | result
+    error: null,
+    cartError: null,
+    selectedSize: null, // normalised
+    editingFit: false,
+    cart: 'idle',       // idle | adding | added
+  };
 
   // ── CSS ──────────────────────────────────────────────────────────────
   const CSS = `
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    :host { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
-
+    :host { all: initial; }
     .overlay {
-      position: fixed; inset: 0; z-index: 2147483647;
-      background: rgba(0,0,0,0.6); backdrop-filter: blur(4px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 16px; opacity: 0; transition: opacity 0.2s ease;
+      position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.65);
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+      opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s;
+      font: 400 14px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color: #111;
     }
-    .overlay.visible { opacity: 1; }
-
+    .overlay.visible { opacity: 1; visibility: visible; }
     .modal {
-      background: #fff; border-radius: 16px; width: 100%; max-width: 520px;
-      max-height: 90vh; overflow-y: auto; box-shadow: 0 24px 64px rgba(0,0,0,0.25);
-      transform: translateY(16px); transition: transform 0.25s ease;
+      position: relative; background: #fff; width: 100%; max-width: 880px; height: min(640px, 92vh);
+      display: grid; grid-template-columns: 1.05fr 1fr; overflow: hidden;
     }
-    .overlay.visible .modal { transform: translateY(0); }
+    .stage { position: relative; background: #ededeb; min-height: 0; overflow: hidden; }
+    .stage > img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .stage.busy > img { filter: brightness(.6); }
+    .panel { padding: 28px 28px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+    :focus-visible { outline: 2px solid #1f5eff; outline-offset: 2px; }
 
-    .modal-header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 20px 24px 16px; border-bottom: 1px solid #f0f0f0;
-      position: sticky; top: 0; background: #fff; z-index: 1; border-radius: 16px 16px 0 0;
-    }
-    .modal-title { font-size: 17px; font-weight: 600; color: #111; }
-    .modal-sub { font-size: 12px; color: #888; margin-top: 2px; }
-    .close-btn {
-      width: 32px; height: 32px; border-radius: 50%; border: none; background: #f3f3f3;
-      cursor: pointer; display: flex; align-items: center; justify-content: center;
-      font-size: 18px; color: #555; flex-shrink: 0;
-    }
-    .close-btn:hover { background: #e8e8e8; }
+    .close { position: absolute; top: 10px; right: 10px; z-index: 3; width: 44px; height: 44px; border: 0; background: #fff; font-size: 20px; line-height: 1; }
+    h2 { font-size: 22px; line-height: 1.15; font-weight: 800; padding-right: 36px; }
+    .item { display: flex; gap: 12px; align-items: center; }
+    .item img { width: 56px; height: 70px; object-fit: cover; background: #ededeb; }
+    .item strong { display: block; font-weight: 600; }
+    .muted { color: #666; font-size: 13px; }
 
-    .modal-body { padding: 24px; }
+    .btn { width: 100%; min-height: 50px; padding: 0 16px; border: 2px solid #111; background: #111; color: #fff; font-weight: 700; }
+    .btn:hover:not(:disabled) { background: #333; border-color: #333; }
+    .btn:disabled { background: #d5d5d3; border-color: #d5d5d3; color: #6a6a6a; }
+    .btn.alt { background: #fff; color: #111; }
+    .btn.alt:hover { background: #f2f2f0; }
+    .link { border: 0; background: none; text-decoration: underline; text-underline-offset: 3px; padding: 6px 0; font-size: 13px; }
+    .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+    a.link { color: inherit; }
 
-    /* Steps indicator */
-    .steps { display: flex; align-items: center; gap: 8px; margin-bottom: 24px; }
-    .step-dot {
-      width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center;
-      justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0;
-      transition: all 0.2s;
+    .drop {
+      position: absolute; inset: 20px; border: 2px dashed #9a9a96; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px; cursor: pointer;
     }
-    .step-dot.active { background: #111; color: #fff; }
-    .step-dot.done { background: #22c55e; color: #fff; }
-    .step-dot.inactive { background: #f0f0f0; color: #aaa; }
-    .step-line { flex: 1; height: 2px; background: #f0f0f0; border-radius: 1px; }
-    .step-line.done { background: #22c55e; }
+    .drop.over { border-color: #111; background: #e2e2df; }
+    .drop svg { width: 88px; height: 120px; margin-bottom: 8px; }
+    .drop b { font-size: 16px; }
+    input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    input[type=file]:focus-visible + .drop { outline: 2px solid #1f5eff; outline-offset: 2px; }
+    .tips { padding-left: 18px; color: #444; }
+    .tips li { margin-bottom: 4px; }
 
-    /* Garment preview */
-    .garment-card {
-      display: flex; align-items: center; gap: 14px;
-      background: #fafafa; border: 1px solid #f0f0f0; border-radius: 12px;
-      padding: 12px; margin-bottom: 20px;
-    }
-    .garment-img {
-      width: 64px; height: 80px; object-fit: cover; border-radius: 8px;
-      background: #eee; flex-shrink: 0;
-    }
-    .garment-info .name { font-size: 14px; font-weight: 600; color: #111; }
-    .garment-info .cat { font-size: 12px; color: #888; margin-top: 2px; }
+    .status { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 20px; background: #111; color: #fff; font-weight: 600; }
+    .bar { height: 3px; background: rgba(255,255,255,.35); margin-top: 10px; overflow: hidden; }
+    .bar i { display: block; height: 100%; width: 35%; background: #fff; animation: slide 1.4s ease-in-out infinite; }
+    @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 
-    /* Photo slots */
-    .photo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
-    .photo-slot {
-      aspect-ratio: 4/3; border: 2px dashed #e0e0e0; border-radius: 12px;
-      cursor: pointer; position: relative; overflow: hidden;
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 6px; transition: border-color 0.2s; background: #fafafa;
-    }
-    .photo-slot:hover { border-color: #bbb; }
-    .photo-slot.filled { border-style: solid; border-color: #22c55e; }
-    .photo-slot input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-    .photo-slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-    .photo-slot .overlay-label {
-      position: absolute; bottom: 0; left: 0; right: 0;
-      background: rgba(0,0,0,0.5); color: #fff; font-size: 11px; padding: 4px;
-      text-align: center;
-    }
-    .photo-slot .slot-icon { font-size: 24px; }
-    .photo-slot .slot-label { font-size: 12px; color: #888; font-weight: 500; }
-    .photo-slot .slot-hint { font-size: 11px; color: #bbb; text-align: center; padding: 0 8px; }
+    .sizing { border-top: 1px solid #ddd; padding-top: 16px; display: grid; gap: 12px; }
+    .sizing h3 { font-size: 14px; font-weight: 700; }
+    .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-items: end; }
+    .fields label { font-size: 12px; color: #444; }
+    .fields input { width: 100%; height: 44px; border: 1px solid #8a8a86; padding: 0 10px; margin-top: 4px; font-size: 16px; border-radius: 0; }
+    .styles { display: flex; gap: 16px; border: 0; }
+    .styles label { display: flex; gap: 6px; align-items: center; min-height: 32px; }
+    .sizes { display: flex; flex-wrap: wrap; gap: 8px; }
+    .size { min-width: 48px; height: 44px; padding: 0 12px; border: 1px solid #8a8a86; background: #fff; font-weight: 600; }
+    .size[aria-pressed=true] { background: #111; border-color: #111; color: #fff; }
+    .size:disabled { color: #767676; border-color: #ddd; text-decoration: line-through; }
 
-    /* Tips */
-    .tips { background: #f8f9ff; border-radius: 10px; padding: 12px 14px; margin-bottom: 20px; }
-    .tips-title { font-size: 12px; font-weight: 600; color: #555; margin-bottom: 6px; }
-    .tips ul { padding-left: 16px; }
-    .tips li { font-size: 12px; color: #777; margin-bottom: 3px; }
+    .error { background: #fdecea; color: #97180c; padding: 10px 12px; font-size: 13px; }
+    .foot { margin-top: auto; font-size: 12px; color: #666; }
 
-    /* Buttons */
-    .btn {
-      width: 100%; padding: 13px; border-radius: 10px; border: none; cursor: pointer;
-      font-size: 14px; font-weight: 600; transition: all 0.15s; display: flex;
-      align-items: center; justify-content: center; gap: 8px;
+    @media (max-width: 720px) {
+      .overlay { padding: 0; align-items: flex-end; }
+      .modal { height: 94vh; height: 94dvh; grid-template-columns: 1fr; grid-template-rows: 46% 1fr; }
+      .panel { padding: 20px 18px 16px; }
     }
-    .btn-primary { background: #111; color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: #333; }
-    .btn-primary:disabled { background: #ccc; cursor: not-allowed; }
-    .btn-secondary { background: #f3f3f3; color: #333; margin-top: 10px; }
-    .btn-secondary:hover { background: #eee; }
-
-    /* Generating */
-    .generating { text-align: center; padding: 40px 20px; }
-    .spinner {
-      width: 48px; height: 48px; border: 3px solid #f0f0f0;
-      border-top-color: #111; border-radius: 50%;
-      animation: spin 0.8s linear infinite; margin: 0 auto 20px;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .gen-title { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
-    .gen-sub { font-size: 13px; color: #888; line-height: 1.5; }
-    .gen-steps { margin-top: 20px; text-align: left; }
-    .gen-step { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f5f5f5; font-size: 13px; color: #999; }
-    .gen-step.active { color: #111; font-weight: 500; }
-    .gen-step .dot { width: 8px; height: 8px; border-radius: 50%; background: #ddd; flex-shrink: 0; }
-    .gen-step.active .dot { background: #111; animation: pulse 1s ease-in-out infinite; }
-    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
-
-    /* Result */
-    .result { text-align: center; }
-    .result-img {
-      width: 100%; max-height: 420px; object-fit: contain; border-radius: 12px;
-      background: #f8f8f8; margin-bottom: 16px;
-    }
-    .result-title { font-size: 16px; font-weight: 600; margin-bottom-4px; }
-    .result-sub { font-size: 13px; color: #888; margin-bottom: 16px; }
-    .result-actions { display: flex; gap: 10px; }
-    .result-actions .btn { flex: 1; }
-    .btn-outline { background: transparent; border: 1.5px solid #ddd; color: #333; }
-    .btn-outline:hover { border-color: #bbb; background: #fafafa; }
-
-    /* Error */
-    .error-box { background: #fff5f5; border: 1px solid #fecaca; border-radius: 10px; padding: 14px; margin-bottom: 16px; }
-    .error-box p { font-size: 13px; color: #dc2626; }
-
-    /* Badge */
-    .powered-by {
-      text-align: center; font-size: 11px; color: #ccc; padding: 12px 24px 16px;
-      border-top: 1px solid #f5f5f5;
-    }
-    .powered-by a { color: #aaa; text-decoration: none; }
-    .powered-by a:hover { color: #666; }
+    @media (prefers-reduced-motion: reduce) { .overlay { transition: none; } .bar i { animation-duration: 4s; } }
   `;
 
-  // ── HTML builders ────────────────────────────────────────────────────
-  function renderSteps(current) {
-    const steps = ['Photos', 'Generating', 'Result'];
-    return `<div class="steps">
-      ${steps.map((s, i) => {
-        const n = i + 1;
-        const cls = n < current ? 'done' : n === current ? 'active' : 'inactive';
-        const icon = n < current ? '✓' : n;
-        return `
-          ${n > 1 ? `<div class="step-line ${n <= current ? 'done' : ''}"></div>` : ''}
-          <div class="step-dot ${cls}" title="${s}">${icon}</div>
-        `;
-      }).join('')}
-    </div>`;
+  // ── Views ────────────────────────────────────────────────────────────
+  const errorHtml = (msg) => (msg ? `<p class="error" role="alert">${esc(msg)}</p>` : '');
+
+  function itemHtml() {
+    const { imageUrl, name, price } = state.item;
+    return `<div class="item"><img src="${esc(imageUrl)}" alt="">
+      <div><strong>${esc(name)}</strong>${price ? `<span class="muted">${esc(price)}</span>` : ''}</div></div>`;
   }
 
-  function renderPhotoSlot(id, label, emoji, hint, imgUrl) {
-    return `
-      <label class="photo-slot ${imgUrl ? 'filled' : ''}" for="atelier-${id}">
-        <input type="file" id="atelier-${id}" accept="image/*" data-slot="${id}" />
-        ${imgUrl
-          ? `<img src="${imgUrl}" alt="${label}" /><div class="overlay-label">✓ ${label} · tap to replace</div>`
-          : `<span class="slot-icon">${emoji}</span>
-             <span class="slot-label">${label}</span>
-             <span class="slot-hint">${hint}</span>`}
-      </label>`;
+  function stageHtml() {
+    if (state.view === 'result') {
+      return `<div class="stage"><img src="${esc(session.results[state.item.imageUrl])}" alt="AI preview of you wearing ${esc(state.item.name)}"></div>`;
+    }
+    if (session.photo) {
+      const busy = state.view === 'generating';
+      return `<div class="stage ${busy ? 'busy' : ''}"><img src="${session.photo}" alt="Your photo">
+        ${busy ? '<div class="status" role="status">Putting it on you. This can take up to a minute.<div class="bar"><i></i></div></div>' : ''}</div>`;
+    }
+    return `<div class="stage">
+      <input type="file" id="file" accept="image/*">
+      <label class="drop" for="file" id="drop">
+        <svg viewBox="0 0 88 120" fill="none" stroke="#777" stroke-width="2" aria-hidden="true">
+          <circle cx="44" cy="18" r="12"/><path d="M28 38h32l14 34-8 4-10-20v58H46V80h-4v34H32V56L22 76l-8-4z"/></svg>
+        <b>Add a photo of yourself</b><span class="muted">Tap to choose one, or drop it here</span>
+      </label></div>`;
   }
 
-  function renderStep1() {
-    const ready = state.selfie && state.body;
-    return `
-      ${renderSteps(1)}
-      ${state.garment ? `
-        <div class="garment-card">
-          <img class="garment-img" src="${state.garment.imageUrl}" alt="${state.garment.name}" />
-          <div class="garment-info">
-            <div class="name">${state.garment.name}</div>
-            ${state.garment.category ? `<div class="cat">${state.garment.category}</div>` : ''}
+  function sizingHtml() {
+    const { item } = state;
+    const rec = recommendSize(item, session.fit);
+    const sizes = item.variants.length ? `<div class="sizes" role="group" aria-label="Size">
+      ${item.variants.map((v) => `<button type="button" class="size" data-size="${esc(normSize(v.size))}"
+        aria-pressed="${state.selectedSize === normSize(v.size)}" ${v.available ? '' : 'disabled'}>${esc(v.size)}</button>`).join('')}</div>` : '';
+
+    let advice = '';
+    if (canSize(item)) {
+      if (!session.fit || state.editingFit) {
+        const f = session.fit || {};
+        advice = `<form id="fit" class="sizing" style="border:0;padding:0" novalidate>
+          <div class="fields">
+            <label>Height (cm)<input name="height" inputmode="decimal" value="${esc(f.height || '')}"></label>
+            <label>Weight (kg)<input name="weight" inputmode="decimal" value="${esc(f.weight || '')}"></label>
+            <label>Chest (cm), optional<input name="chest" inputmode="decimal" value="${esc(f.chest || '')}"></label>
           </div>
-        </div>` : ''}
-      <div class="photo-grid">
-        ${renderPhotoSlot('selfie', 'Selfie', '🤳', 'Clear face, good lighting', state.selfieUrl)}
-        ${renderPhotoSlot('body', 'Full-body', '🧍', 'Head to toe, front facing', state.bodyUrl)}
-      </div>
-      <div class="tips">
-        <div class="tips-title">📸 For best results</div>
-        <ul>
-          <li>Stand against a plain wall or background</li>
-          <li>Good natural lighting — avoid harsh shadows</li>
-          <li>Stand straight, arms at your sides</li>
-          <li>Full body visible in the body photo</li>
-        </ul>
-      </div>
-      ${state.error ? `<div class="error-box"><p>⚠ ${state.error}</p></div>` : ''}
-      <button class="btn btn-primary" id="atelier-generate" ${ready ? '' : 'disabled'}>
-        ✨ Generate try-on
-      </button>
-    `;
-  }
-
-  function renderStep2() {
-    return `
-      ${renderSteps(2)}
-      <div class="generating">
-        <div class="spinner"></div>
-        <div class="gen-title">Creating your try-on…</div>
-        <div class="gen-sub">Our AI is placing the garment on your photo.<br>This takes about 30–60 seconds.</div>
-        <div class="gen-steps">
-          <div class="gen-step active"><div class="dot"></div> Analysing your photos</div>
-          <div class="gen-step"><div class="dot"></div> Fitting the garment to your body</div>
-          <div class="gen-step"><div class="dot"></div> Rendering photorealistic result</div>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderStep3() {
-    return `
-      ${renderSteps(3)}
-      ${state.error
-        ? `<div class="error-box"><p>⚠ ${state.error}</p></div>
-           <button class="btn btn-secondary" id="atelier-retry">← Try again</button>`
-        : `<div class="result">
-            <img class="result-img" src="${state.resultUrl}" alt="Your try-on result" />
-            <div class="result-title">Looks great on you! 👏</div>
-            <div class="result-sub">This is how <strong>${state.garment?.name ?? 'the item'}</strong> looks on you.</div>
-            <div class="result-actions">
-              <a href="${state.resultUrl}" download="my-tryon.png" class="btn btn-outline">⬇ Save image</a>
-              <button class="btn btn-primary" id="atelier-new">Try another item</button>
-            </div>
-          </div>`}
-    `;
-  }
-
-  // ── Widget core ──────────────────────────────────────────────────────
-  class AtelierWidget {
-    constructor() {
-      this.host = null;
-      this.shadow = null;
-      this.overlay = null;
-      this._pollTimer = null;
-    }
-
-    _inject() {
-      if (this.host) return;
-      this.host = document.createElement('div');
-      this.host.id = 'atelier-ai-widget';
-      document.body.appendChild(this.host);
-      this.shadow = this.host.attachShadow({ mode: 'open' });
-
-      const style = document.createElement('style');
-      style.textContent = CSS;
-      this.shadow.appendChild(style);
-
-      this.overlay = document.createElement('div');
-      this.overlay.className = 'overlay';
-      this.overlay.innerHTML = `
-        <div class="modal">
-          <div class="modal-header">
-            <div>
-              <div class="modal-title">Virtual Try-On</div>
-              <div class="modal-sub">See how it looks on you before buying</div>
-            </div>
-            <button class="close-btn" id="atelier-close">✕</button>
-          </div>
-          <div class="modal-body" id="atelier-modal-body"></div>
-          <div class="powered-by">Powered by <a href="https://atelier.ai" target="_blank">Atelier.AI</a></div>
-        </div>`;
-      this.shadow.appendChild(this.overlay);
-
-      this.overlay.addEventListener('click', (e) => { if (e.target === this.overlay) this.close(); });
-      this.shadow.getElementById('atelier-close').addEventListener('click', () => this.close());
-    }
-
-    open(garment) {
-      this._inject();
-      state.garment = garment;
-      state.step = 1;
-      state.error = null;
-      this._render();
-      requestAnimationFrame(() => this.overlay.classList.add('visible'));
-      document.body.style.overflow = 'hidden';
-    }
-
-    close() {
-      this.overlay.classList.remove('visible');
-      document.body.style.overflow = '';
-      clearInterval(this._pollTimer);
-    }
-
-    _render() {
-      const body = this.shadow.getElementById('atelier-modal-body');
-      if (state.step === 1) body.innerHTML = renderStep1();
-      else if (state.step === 2) body.innerHTML = renderStep2();
-      else body.innerHTML = renderStep3();
-      this._bindEvents();
-    }
-
-    _bindEvents() {
-      const shadow = this.shadow;
-
-      // File inputs
-      ['selfie', 'body'].forEach((slot) => {
-        const inp = shadow.getElementById(`atelier-${slot}`);
-        if (!inp) return;
-        inp.addEventListener('change', async (e) => {
-          const file = e.target.files[0];
-          if (!file) return;
-          const resized = await fileToResizedBase64(file);
-          if (slot === 'selfie') {
-            state.selfie = resized;
-            state.selfieUrl = createObjectURL(file);
-          } else {
-            state.body = resized;
-            state.bodyUrl = createObjectURL(file);
-          }
-          this._render();
-        });
-      });
-
-      const genBtn = shadow.getElementById('atelier-generate');
-      if (genBtn) genBtn.addEventListener('click', () => this._generate());
-
-      const retryBtn = shadow.getElementById('atelier-retry');
-      if (retryBtn) retryBtn.addEventListener('click', () => { state.step = 1; state.error = null; this._render(); });
-
-      const newBtn = shadow.getElementById('atelier-new');
-      if (newBtn) newBtn.addEventListener('click', () => this.close());
-    }
-
-    async _generate() {
-      if (!state.selfie || !state.body || !state.garment) return;
-      state.step = 2;
-      state.error = null;
-      this._render();
-
-      try {
-        const resp = await fetch(`${API_BASE}/widget-tryon`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-atelier-key': API_KEY },
-          body: JSON.stringify({
-            garmentImageUrl: state.garment.imageUrl,
-            garmentName: state.garment.name,
-            garmentCategory: state.garment.category || '',
-            selfie: state.selfie,
-            bodyPhoto: state.body,
-          }),
-        });
-
-        const json = await resp.json();
-        if (!resp.ok || json.error) throw new Error(json.error || 'Generation failed');
-
-        state.jobId = json.jobId;
-        this._pollResult();
-      } catch (e) {
-        state.step = 3;
-        state.error = e.message || 'Something went wrong. Please try again.';
-        this._render();
+          <fieldset class="styles" aria-label="How you like it to fit">
+            <label><input type="radio" name="style" value="regular" ${f.style === 'relaxed' ? '' : 'checked'}> Regular fit</label>
+            <label><input type="radio" name="style" value="relaxed" ${f.style === 'relaxed' ? 'checked' : ''}> Roomier fit</label>
+          </fieldset>
+          <p class="error" id="fit-error" role="alert" hidden></p>
+          <button class="btn alt">Find my size</button></form>`;
+      } else if (rec) {
+        const variant = item.variants.find((v) => normSize(v.size) === rec.size);
+        const text = !rec.size
+          ? 'Your measurements fall outside this size range. Check the size chart before ordering.'
+          : `We suggest <b>${esc(variant ? variant.size : rec.size)}</b>${variant && !variant.available ? ', which is sold out' : ''}. ${session.fit.chest ? 'Based on your chest measurement.' : 'Estimated from your height and weight.'}`;
+        advice = `<p>${text} <button type="button" class="link" id="edit-fit">Change details</button></p>`;
       }
     }
-
-    _pollResult() {
-      clearInterval(this._pollTimer);
-      this._pollTimer = setInterval(async () => {
-        try {
-          const resp = await fetch(
-            `${POLL_URL}?id=eq.${state.jobId}&select=status,result_url,error`,
-            { headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}` } }
-          );
-          const [job] = await resp.json();
-          if (!job) return;
-          if (job.status === 'done') {
-            clearInterval(this._pollTimer);
-            state.step = 3;
-            state.resultUrl = job.result_url;
-            this._render();
-          } else if (job.status === 'error') {
-            clearInterval(this._pollTimer);
-            state.step = 3;
-            state.error = job.error || 'Generation failed. Please try again.';
-            this._render();
-          }
-          // still processing → keep polling
-        } catch (_) { /* network blip, retry next tick */ }
-      }, 3000);
-    }
+    if (!sizes && !advice) return '';
+    return `<section class="sizing"><h3>Your size</h3>${advice}${sizes}</section>`;
   }
 
-  // ── Boot ─────────────────────────────────────────────────────────────
-  const widget = new AtelierWidget();
-  window.AtelierAI = { open: (g) => widget.open(g) };
+  function cartHtml() {
+    if (!state.item.variants.length) return '';
+    const label = state.cart === 'added' ? 'Added to cart'
+      : state.cart === 'adding' ? 'Adding…'
+      : state.selectedSize ? 'Add to cart' : 'Select a size';
+    return `${errorHtml(state.cartError)}<button class="btn" id="cart" ${state.selectedSize && state.cart === 'idle' ? '' : 'disabled'}>${label}</button>`;
+  }
 
-  function attachButtons() {
-    document.querySelectorAll('[data-atelier-tryon]').forEach((el) => {
-      if (el.dataset.atelierBound) return;
-      el.dataset.atelierBound = '1';
-      el.addEventListener('click', (e) => {
-        e.preventDefault();
-        widget.open({
-          imageUrl: el.dataset.image || el.dataset.atelierImage || '',
-          name: el.dataset.name || el.dataset.atelierName || 'This item',
-          category: el.dataset.category || el.dataset.atelierCategory || '',
-        });
-      });
+  function panelHtml() {
+    if (state.view === 'result') {
+      return `<h2>Here's your look</h2>${itemHtml()}${sizingHtml()}${cartHtml()}
+        <div class="row"><button class="link" id="again">Generate again</button>
+          <button class="link" id="remove">Use a different photo</button>
+          <a class="link" href="${esc(session.results[state.item.imageUrl])}" target="_blank" rel="noopener">Open full image</a></div>
+        <p class="foot">AI preview. Colour, fit and small details can differ from the real item.</p>`;
+    }
+    if (state.view === 'generating') {
+      return `<h2>Working on your look</h2>${itemHtml()}${sizingHtml()}
+        <p class="foot">You can close this and keep browsing this page. Your look will be here when you reopen it.</p>`;
+    }
+    return `<h2>Try it on</h2>${itemHtml()}${errorHtml(state.error)}
+      ${session.photo
+        ? `<button class="btn" id="generate">Try it on</button>
+           <button class="link" id="remove">Use a different photo</button>`
+        : `<ul class="tips"><li>Face the camera, arms relaxed</li><li>Show at least head to hips</li>
+             <li>Good light, only you in the shot</li></ul>`}
+      <p class="foot">Your photo is sent to our AI provider to create the preview. We don't save the photo you upload; it stays in this browser tab so you can try other items. The finished preview is stored online. Only upload photos of yourself.</p>`;
+  }
+
+  // ── Widget ───────────────────────────────────────────────────────────
+  let host, root, overlay, lastFocus, prevOverflow;
+  const running = new Map(); // imageUrl -> run token, so stale jobs can't overwrite newer ones
+
+  function inject() {
+    if (host) return;
+    host = document.createElement('div');
+    host.id = 'atelier-ai-widget';
+    document.body.appendChild(host);
+    root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>${CSS}</style><div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-label="Virtual try-on" tabindex="-1">
+      <button class="close" aria-label="Close">✕</button><div id="view" style="display:contents"></div></div></div>`;
+    overlay = root.querySelector('.overlay');
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+    root.querySelector('.close').addEventListener('click', close);
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const els = [...overlay.querySelectorAll('button:not(:disabled), input, a[href]')];
+      const first = els[0], last = els[els.length - 1];
+      if (e.shiftKey && (root.activeElement === first || root.activeElement.matches('.modal'))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && root.activeElement === last) { e.preventDefault(); first.focus(); }
     });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', attachButtons);
-  } else {
-    attachButtons();
+  function open(garment) {
+    inject();
+    const item = {
+      imageUrl: new URL(garment.imageUrl, location.href).href,
+      name: garment.name || 'This item',
+      category: garment.category || '',
+      price: garment.price || '',
+      variants: normVariants(garment.variants),
+      sizeChart: garment.sizeChart || null,
+    };
+    Object.assign(state, { item, error: null, cartError: null, selectedSize: null, editingFit: false, cart: 'idle' });
+    state.view = running.has(item.imageUrl) ? 'generating' : session.results[item.imageUrl] ? 'result' : 'photo';
+    preselectSize();
+    render();
+    if (!overlay.classList.contains('visible')) {
+      lastFocus = document.activeElement;
+      prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      overlay.classList.add('visible');
+    }
+    root.querySelector('.modal').focus();
   }
 
-  // Re-scan for buttons added dynamically (e.g. single-page apps)
-  new MutationObserver(attachButtons).observe(document.body, { childList: true, subtree: true });
+  function close() {
+    overlay.classList.remove('visible');
+    document.body.style.overflow = prevOverflow;
+    lastFocus?.focus?.();
+  }
 
+  function preselectSize() {
+    const rec = recommendSize(state.item, session.fit);
+    if (rec?.size && state.item.variants.some((v) => v.available && normSize(v.size) === rec.size)) {
+      state.selectedSize = rec.size;
+    }
+  }
+
+  function render() {
+    const active = root.activeElement;
+    const focusKey = active?.id ? `#${active.id}` : active?.dataset?.size ? `[data-size="${window.CSS.escape(active.dataset.size)}"]` : null;
+    const scroll = root.querySelector('.panel')?.scrollTop || 0;
+    root.getElementById('view').innerHTML = `${stageHtml()}<div class="panel">${panelHtml()}</div>`;
+    root.querySelector('.panel').scrollTop = scroll;
+    bind();
+    if (!active) return;
+    if (focusKey) root.querySelector(focusKey)?.focus();
+    // The control may be gone or disabled now; keep focus inside so Escape and Tab still work.
+    if (!root.activeElement) root.querySelector('.modal').focus();
+  }
+
+  function bind() {
+    const on = (id, event, fn) => root.getElementById(id)?.addEventListener(event, fn);
+    on('file', 'change', (e) => usePhoto(e.target.files[0]));
+    on('drop', 'dragover', (e) => { e.preventDefault(); e.currentTarget.classList.add('over'); });
+    on('drop', 'dragleave', (e) => e.currentTarget.classList.remove('over'));
+    on('drop', 'drop', (e) => { e.preventDefault(); usePhoto(e.dataTransfer.files[0]); });
+    on('generate', 'click', generate);
+    on('again', 'click', generate);
+    on('remove', 'click', removePhoto);
+    on('edit-fit', 'click', () => { state.editingFit = true; render(); });
+    on('fit', 'submit', submitFit);
+    on('cart', 'click', addToCart);
+    root.querySelectorAll('[data-size]').forEach((el) => el.addEventListener('click', () => {
+      Object.assign(state, { selectedSize: el.dataset.size, cart: 'idle', cartError: null });
+      render();
+    }));
+  }
+
+  async function usePhoto(file) {
+    if (!file) return;
+    try {
+      session.photo = await fileToJpegDataUrl(file);
+      session.results = {};
+      state.error = null;
+      saveSession();
+    } catch (e) {
+      state.error = e.message;
+    }
+    render();
+  }
+
+  function removePhoto() {
+    session.photo = null;
+    session.results = {};
+    running.clear();
+    saveSession();
+    state.view = 'photo';
+    state.error = null;
+    render();
+  }
+
+  function submitFit(e) {
+    e.preventDefault();
+    const data = new FormData(e.target);
+    const num = (k) => parseFloat(String(data.get(k)).replace(',', '.')) || 0;
+    const fit = { height: num('height'), weight: num('weight'), chest: num('chest'), style: data.get('style') };
+    const within = (v, lo, hi) => v >= lo && v <= hi;
+    const error = fit.chest
+      ? (within(fit.chest, 60, 180) ? '' : 'Enter your chest in centimetres, between 60 and 180.')
+      : within(fit.height, 130, 220) && within(fit.weight, 35, 220) ? ''
+      : 'Enter your height in centimetres and weight in kilograms, or just your chest.';
+    if (error) {
+      const el = root.getElementById('fit-error');
+      el.textContent = error;
+      el.hidden = false;
+      return;
+    }
+    session.fit = fit;
+    saveSession();
+    state.editingFit = false;
+    state.selectedSize = null;
+    preselectSize();
+    render();
+  }
+
+  async function addToCart() {
+    const { item } = state;
+    const variant = item.variants.find((v) => normSize(v.size) === state.selectedSize);
+    if (!variant) return;
+    const event = new CustomEvent('atelier:add-to-cart', {
+      cancelable: true,
+      detail: { variantId: variant.id, size: variant.size, name: item.name },
+    });
+    state.cartError = null;
+    let next = 'added';
+    if (document.dispatchEvent(event)) { // nobody handled it: use Shopify's cart
+      state.cart = 'adding';
+      render();
+      try {
+        const base = window.Shopify?.routes?.root || '/';
+        const resp = await fetch(`${base}cart/add.js`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ items: [{ id: variant.id, quantity: 1 }] }),
+        });
+        if (!resp.ok) {
+          const body = await resp.json().catch(() => ({}));
+          throw new Error(body.description || "We couldn't add that to your cart. Try again.");
+        }
+        document.dispatchEvent(new CustomEvent('atelier:added-to-cart', { detail: event.detail }));
+      } catch (e) {
+        next = 'idle';
+        if (state.item === item) state.cartError = e.message;
+      }
+    }
+    if (state.item !== item) return;
+    state.cart = next;
+    render();
+  }
+
+  // ── Generation ───────────────────────────────────────────────────────
+  async function generate() {
+    const { item } = state;
+    if (!session.photo || running.has(item.imageUrl)) return;
+    const token = {};
+    running.set(item.imageUrl, token);
+    state.view = 'generating';
+    state.error = null;
+    render();
+
+    let error = null;
+    try {
+      const resp = await fetch(`${API_BASE}/widget-tryon`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-atelier-key': API_KEY },
+        body: JSON.stringify({
+          garmentImageUrl: item.imageUrl,
+          garmentName: item.name,
+          garmentCategory: item.category,
+          bodyPhoto: { data: session.photo.split(',')[1], mimeType: 'image/jpeg' },
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || json.error) throw new Error(json.error || 'Generation failed. Try again.');
+      const url = await waitForJob(json.jobId, () => running.get(item.imageUrl) === token);
+      if (running.get(item.imageUrl) !== token) return; // photo was changed meanwhile
+      session.results[item.imageUrl] = url;
+      saveSession();
+    } catch (e) {
+      error = e.message || 'Something went wrong. Try again.';
+    }
+    if (running.get(item.imageUrl) !== token) return;
+    running.delete(item.imageUrl);
+    if (state.item.imageUrl !== item.imageUrl) return;
+    state.view = error ? 'photo' : 'result';
+    state.error = error;
+    render();
+  }
+
+  async function waitForJob(jobId, isCurrent) {
+    const deadline = Date.now() + TIMEOUT_MS;
+    while (isCurrent() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      let job;
+      try {
+        const resp = await fetch(`${POLL_URL}?id=eq.${jobId}&select=status,result_url,error`, {
+          headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}` },
+        });
+        [job] = await resp.json();
+      } catch (_) { continue; } // network blip
+      if (job?.status === 'done') return job.result_url;
+      if (job?.status === 'error') throw new Error(job.error || 'Generation failed. Try again.');
+    }
+    throw new Error('This is taking too long. Try again.');
+  }
+
+  // ── Boot ─────────────────────────────────────────────────────────────
+  window.AtelierAI = { open };
+
+  // Delegated, so buttons added later (single-page apps, quick view) work too.
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest?.('[data-atelier-tryon]');
+    if (!el) return;
+    e.preventDefault();
+    const d = el.dataset;
+    open({
+      imageUrl: d.image || d.atelierImage || '',
+      name: d.name || d.atelierName,
+      category: d.category || d.atelierCategory,
+      price: d.price,
+      variants: parseJson(d.variants),
+      sizeChart: parseJson(d.sizeChart),
+    });
+  });
 })();
