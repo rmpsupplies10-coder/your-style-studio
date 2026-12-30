@@ -28,9 +28,10 @@
 
   const SCRIPT = document.currentScript || document.querySelector('script[data-brand-key]');
   const API_KEY = SCRIPT?.getAttribute('data-brand-key') || '';
-  const API_BASE = SCRIPT?.getAttribute('data-api-url') || 'https://falduaupewdujamxwqvy.supabase.co/functions/v1';
-  const POLL_URL = 'https://falduaupewdujamxwqvy.supabase.co/rest/v1/widget_jobs';
-  const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1NzIxODcsImV4cCI6MjA5NDE0ODE4N30.L3vJV3A1Nhc0B-AXjdFBBE94eO320vLg4OFBB6T6EiI';
+  const PROJECT_URL = 'https://oslsmwqpznpugsayylfv.supabase.co';
+  const API_BASE = SCRIPT?.getAttribute('data-api-url') || `${PROJECT_URL}/functions/v1`;
+  const JOB_URL = `${PROJECT_URL}/rest/v1/rpc/get_widget_job`;
+  const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9zbHNtd3Fwem5wdWdzYXl5bGZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1Nzc0MzQsImV4cCI6MjA5NDE1MzQzNH0.929L2qwM9JtXVJIdKVvw_K39fU2R9QnkXj2aN1ezDYM'; // public by design
 
   const POLL_MS = 3000;
   const TIMEOUT_MS = 3 * 60 * 1000;
@@ -547,9 +548,12 @@
       await new Promise((r) => setTimeout(r, POLL_MS));
       let job;
       try {
-        const resp = await fetch(`${POLL_URL}?id=eq.${jobId}&select=status,result_url,error`, {
-          headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}` },
+        const resp = await fetch(JOB_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}` },
+          body: JSON.stringify({ job_id: jobId }),
         });
+        if (!resp.ok) continue;
         [job] = await resp.json();
       } catch (_) { continue; } // network blip
       if (job?.status === 'done') return job.result_url;

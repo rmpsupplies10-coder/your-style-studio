@@ -30,15 +30,16 @@ type Brand = {
 };
 type Garment = { id: string; name: string; category: string | null; image_url: string; brand_id: string | null };
 
-const SKEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3ODU3MjE4NywiZXhwIjoyMDk0MTQ4MTg3fQ.KmeFtHYflLiFeRF2Ar-JK458HMjM3hqZ6u-eymF9uYU";
-import { createClient } from "@supabase/supabase-js";
-const admin = createClient("https://falduaupewdujamxwqvy.supabase.co", SKEY);
+// Uses the signed-in user's session. Writes are allowed only for users listed in public.admins.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const admin = supabase as any;
 
 function AdminPage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [garments, setGarments] = useState<Garment[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
   const [addingBrand, setAddingBrand] = useState(false);
   const [brandForm, setBrandForm] = useState({ slug: "", name: "", logo_url: "", primary_color: "#000000", accent_color: "#ffffff", tagline: "", contact_email: "", website_url: "" });
   const [garmentForms, setGarmentForms] = useState<Record<string, { name: string; category: string; image_url: string }>>({});
@@ -54,7 +55,14 @@ function AdminPage() {
     setLoading(false);
   };
 
-  useEffect(() => { loadAll(); }, []);
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await admin.rpc("is_admin");
+      if (error) toast.error(error.message);
+      setIsAdmin(data === true);
+      if (data === true) await loadAll();
+    })();
+  }, []);
 
   const createBrand = async () => {
     if (!brandForm.slug || !brandForm.name) { toast.error("Slug and name are required"); return; }
@@ -78,13 +86,15 @@ function AdminPage() {
 
   const deleteBrand = async (id: string, name: string) => {
     if (!confirm(`Delete brand "${name}"? This removes all their garments from the demo.`)) return;
-    await admin.from("brands").delete().eq("id", id);
+    const { error } = await admin.from("brands").delete().eq("id", id);
+    if (error) { toast.error(error.message); return; }
     toast.success("Brand deleted");
     await loadAll();
   };
 
   const toggleBrand = async (id: string, active: boolean) => {
-    await admin.from("brands").update({ active: !active }).eq("id", id);
+    const { error } = await admin.from("brands").update({ active: !active }).eq("id", id);
+    if (error) { toast.error(error.message); return; }
     await loadAll();
   };
 
@@ -106,12 +116,20 @@ function AdminPage() {
   };
 
   const deleteGarment = async (id: string) => {
-    await admin.from("garments").delete().eq("id", id);
+    const { error } = await admin.from("garments").delete().eq("id", id);
+    if (error) { toast.error(error.message); return; }
     toast.success("Garment removed");
     await loadAll();
   };
 
   const demoUrl = (slug: string) => `${window.location.origin}/demo/${slug}`;
+
+  if (isAdmin === false) return (
+    <div className="min-h-screen">
+      <Nav />
+      <p className="max-w-5xl mx-auto px-6 py-12">Your account doesn't have admin access.</p>
+    </div>
+  );
 
   return (
     <div className="min-h-screen">

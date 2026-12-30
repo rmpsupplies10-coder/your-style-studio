@@ -6,8 +6,13 @@ import { dirname } from "path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-const SUPABASE_URL = "https://falduaupewdujamxwqvy.supabase.co";
-const SERVICE_ROLE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3ODU3MjE4NywiZXhwIjoyMDk0MTQ4MTg3fQ.KmeFtHYflLiFeRF2Ar-JK458HMjM3hqZ6u-eymF9uYU";
+// Run with: SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node seed-garments.mjs
+// Never commit the service role key: it bypasses every access rule.
+const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY } = process.env;
+if (!SUPABASE_URL || !SERVICE_ROLE_KEY) {
+  console.error("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY first.");
+  process.exit(1);
+}
 
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 

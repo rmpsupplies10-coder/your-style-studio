@@ -90,12 +90,10 @@ function DemoPage() {
   const pollJobs = useCallback(async () => {
     const ids = jobs.filter((j) => j.result.status === "processing").map((j) => j.jobId);
     if (!ids.length) return;
-    const resp = await fetch(
-      `${SUPABASE_URL}/rest/v1/widget_jobs?id=in.(${ids.join(",")})&select=id,status,result_url,error`,
-      { headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } }
-    );
-    if (!resp.ok) return;
-    const rows: { id: string; status: string; result_url: string | null; error: string | null }[] = await resp.json();
+    const rows = (await Promise.all(ids.map(async (id) => {
+      const { data } = await (supabase as any).rpc("get_widget_job", { job_id: id });
+      return data?.[0] ? { id, ...data[0] } : null;
+    }))).filter(Boolean) as { id: string; status: string; result_url: string | null; error: string | null }[];
     setJobs((prev) => prev.map((j) => {
       const row = rows.find((r) => r.id === j.jobId);
       if (!row) return j;
