@@ -3,6 +3,9 @@
    Embed:
      <script src="https://yourdomain.com/widget.js" data-brand-key="atl_xxx" defer></script>
 
+   Or, with no database, against this app's own /api/try-on endpoint:
+     <script src="https://yourdomain.com/widget.js" data-direct defer></script>
+
    Product page button:
      <button data-atelier-tryon
              data-image="https://..."            required, publicly reachable
@@ -26,12 +29,15 @@
   'use strict';
   if (window.AtelierAI) return;
 
-  const SCRIPT = document.currentScript || document.querySelector('script[data-brand-key]');
+  const SCRIPT = document.currentScript || document.querySelector('script[data-brand-key], script[data-direct]');
   const API_KEY = SCRIPT?.getAttribute('data-brand-key') || '';
   const PROJECT_URL = 'https://falduaupewdujamxwqvy.supabase.co';
   const API_BASE = SCRIPT?.getAttribute('data-api-url') || `${PROJECT_URL}/functions/v1`;
   const JOB_URL = `${PROJECT_URL}/rest/v1/rpc/get_widget_job`;
   const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbGR1YXVwZXdkdWphbXh3cXZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg1NzIxODcsImV4cCI6MjA5NDE0ODE4N30.L3vJV3A1Nhc0B-AXjdFBBE94eO320vLg4OFBB6T6EiI'; // public by design
+
+  // Direct mode: one request returns the image itself, and nothing is stored online.
+  const DIRECT_URL = SCRIPT?.hasAttribute('data-direct') ? new URL('/api/try-on', SCRIPT.src).href : null;
 
   const POLL_MS = 3000;
   const TIMEOUT_MS = 3 * 60 * 1000;
@@ -59,6 +65,14 @@
       console.warn('[Atelier] Ignoring invalid JSON in a data attribute:', text);
       return null;
     }
+  }
+
+  const jpegPart = (dataUrl) => ({ data: dataUrl.split(',')[1], mimeType: 'image/jpeg' });
+
+  async function urlToJpegDataUrl(url) {
+    const resp = await fetch(url).catch(() => null);
+    if (!resp?.ok) throw new Error("Couldn't load the product image. Try again.");
+    return fileToJpegDataUrl(await resp.blob());
   }
 
   function fileToJpegDataUrl(file, maxPx = 1200) {
@@ -313,7 +327,7 @@
       return `<h2>Here's your look</h2>${itemHtml()}${sizingHtml()}${cartHtml()}
         <div class="row"><button class="link" id="again">Generate again</button>
           <button class="link" id="remove">Use a different photo</button>
-          <a class="link" href="${esc(session.results[state.item.imageUrl])}" target="_blank" rel="noopener">Open full image</a></div>
+          <a class="link" href="${esc(session.results[state.item.imageUrl])}" ${DIRECT_URL ? 'download="try-on.jpg">Save image' : 'target="_blank" rel="noopener">Open full image'}</a></div>
         <p class="foot">AI preview. Colour, fit and small details can differ from the real item.</p>`;
     }
     if (state.view === 'generating') {
@@ -326,7 +340,7 @@
            <button class="link" id="remove">Use a different photo</button>`
         : `<ul class="tips"><li>Face the camera, arms relaxed</li><li>Show at least head to hips</li>
              <li>Good light, only you in the shot</li></ul>`}
-      <p class="foot">Your photo is sent to our AI provider to create the preview. We don't save the photo you upload; it stays in this browser tab so you can try other items. The finished preview is stored online. Only upload photos of yourself.</p>`;
+      <p class="foot">Your photo is sent to our AI provider to create the preview. We don't save the photo you upload; it stays in this browser tab so you can try other items. ${DIRECT_URL ? 'The finished preview is not stored online either.' : 'The finished preview is stored online.'} Only upload photos of yourself.</p>`;
   }
 
   // ── Widget ───────────────────────────────────────────────────────────
@@ -515,19 +529,8 @@
 
     let error = null;
     try {
-      const resp = await fetch(`${API_BASE}/widget-tryon`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-atelier-key': API_KEY },
-        body: JSON.stringify({
-          garmentImageUrl: item.imageUrl,
-          garmentName: item.name,
-          garmentCategory: item.category,
-          bodyPhoto: { data: session.photo.split(',')[1], mimeType: 'image/jpeg' },
-        }),
-      });
-      const json = await resp.json();
-      if (!resp.ok || json.error) throw new Error(json.error || 'Generation failed. Try again.');
-      const url = await waitForJob(json.jobId, () => running.get(item.imageUrl) === token);
+      const isCurrent = () => running.get(item.imageUrl) === token;
+      const url = await (DIRECT_URL ? requestDirect(item) : requestJob(item, isCurrent));
       if (running.get(item.imageUrl) !== token) return; // photo was changed meanwhile
       session.results[item.imageUrl] = url;
       saveSession();
@@ -540,6 +543,37 @@
     state.view = error ? 'photo' : 'result';
     state.error = error;
     render();
+  }
+
+  async function postJson(url, headers, body) {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.error) throw new Error(json.error || 'Generation failed. Try again.');
+    return json;
+  }
+
+  async function requestDirect(item) {
+    const { image } = await postJson(DIRECT_URL, {}, {
+      garmentImage: jpegPart(await urlToJpegDataUrl(item.imageUrl)),
+      garmentName: item.name,
+      garmentCategory: item.category,
+      bodyPhoto: jpegPart(session.photo),
+    });
+    return urlToJpegDataUrl(image); // recompress so several looks fit in sessionStorage
+  }
+
+  async function requestJob(item, isCurrent) {
+    const { jobId } = await postJson(`${API_BASE}/widget-tryon`, { 'x-atelier-key': API_KEY }, {
+      garmentImageUrl: item.imageUrl,
+      garmentName: item.name,
+      garmentCategory: item.category,
+      bodyPhoto: jpegPart(session.photo),
+    });
+    return waitForJob(jobId, isCurrent);
   }
 
   async function waitForJob(jobId, isCurrent) {

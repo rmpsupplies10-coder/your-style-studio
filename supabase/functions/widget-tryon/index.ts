@@ -137,7 +137,7 @@ OUTPUT: one photorealistic image with the same framing and aspect ratio as the c
         ];
 
         const geminiResp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${GOOGLE_API_KEY}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${GOOGLE_API_KEY}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },

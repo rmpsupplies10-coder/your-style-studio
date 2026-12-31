@@ -9,14 +9,21 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as ShopRouteImport } from './routes/shop'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DemoBrandRouteImport } from './routes/demo.$brand'
+import { Route as ApiTryOnRouteImport } from './routes/api/try-on'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
 import { Route as DemoBrandGarmentRouteImport } from './routes/demo.$brand_.$garment'
 
+const ShopRoute = ShopRouteImport.update({
+  id: '/shop',
+  path: '/shop',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
@@ -34,6 +41,11 @@ const IndexRoute = IndexRouteImport.update({
 const DemoBrandRoute = DemoBrandRouteImport.update({
   id: '/demo/$brand',
   path: '/demo/$brand',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiTryOnRoute = ApiTryOnRouteImport.update({
+  id: '/api/try-on',
+  path: '/api/try-on',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedStudioRoute = AuthenticatedStudioRouteImport.update({
@@ -55,16 +67,20 @@ const DemoBrandGarmentRoute = DemoBrandGarmentRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/shop': typeof ShopRoute
   '/admin': typeof AuthenticatedAdminRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/api/try-on': typeof ApiTryOnRoute
   '/demo/$brand': typeof DemoBrandRoute
   '/demo/$brand/$garment': typeof DemoBrandGarmentRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/shop': typeof ShopRoute
   '/admin': typeof AuthenticatedAdminRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/api/try-on': typeof ApiTryOnRoute
   '/demo/$brand': typeof DemoBrandRoute
   '/demo/$brand/$garment': typeof DemoBrandGarmentRoute
 }
@@ -73,8 +89,10 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/auth': typeof AuthRoute
+  '/shop': typeof ShopRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
+  '/api/try-on': typeof ApiTryOnRoute
   '/demo/$brand': typeof DemoBrandRoute
   '/demo/$brand_/$garment': typeof DemoBrandGarmentRoute
 }
@@ -83,16 +101,20 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/auth'
+    | '/shop'
     | '/admin'
     | '/studio'
+    | '/api/try-on'
     | '/demo/$brand'
     | '/demo/$brand/$garment'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/auth'
+    | '/shop'
     | '/admin'
     | '/studio'
+    | '/api/try-on'
     | '/demo/$brand'
     | '/demo/$brand/$garment'
   id:
@@ -100,8 +122,10 @@ export interface FileRouteTypes {
     | '/'
     | '/_authenticated'
     | '/auth'
+    | '/shop'
     | '/_authenticated/admin'
     | '/_authenticated/studio'
+    | '/api/try-on'
     | '/demo/$brand'
     | '/demo/$brand_/$garment'
   fileRoutesById: FileRoutesById
@@ -110,12 +134,21 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   AuthRoute: typeof AuthRoute
+  ShopRoute: typeof ShopRoute
+  ApiTryOnRoute: typeof ApiTryOnRoute
   DemoBrandRoute: typeof DemoBrandRoute
   DemoBrandGarmentRoute: typeof DemoBrandGarmentRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/shop': {
+      id: '/shop'
+      path: '/shop'
+      fullPath: '/shop'
+      preLoaderRoute: typeof ShopRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth': {
       id: '/auth'
       path: '/auth'
@@ -142,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: '/demo/$brand'
       fullPath: '/demo/$brand'
       preLoaderRoute: typeof DemoBrandRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/try-on': {
+      id: '/api/try-on'
+      path: '/api/try-on'
+      fullPath: '/api/try-on'
+      preLoaderRoute: typeof ApiTryOnRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/studio': {
@@ -186,6 +226,8 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   AuthRoute: AuthRoute,
+  ShopRoute: ShopRoute,
+  ApiTryOnRoute: ApiTryOnRoute,
   DemoBrandRoute: DemoBrandRoute,
   DemoBrandGarmentRoute: DemoBrandGarmentRoute,
 }
